@@ -8,7 +8,6 @@ const nextConfig = {
   async rewrites() {
     return [
       { source: '/portfolio', destination: '/portfolio/index.html' },
-      { source: '/gU3RVifN4T1RfP60', destination: '/gU3RVifN4T1RfP60/index.html' },
     ];
   },
   async headers() {

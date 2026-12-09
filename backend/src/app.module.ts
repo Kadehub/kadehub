@@ -30,7 +30,6 @@ import { CodModule } from './modules/cod/cod.module';
 import { TasksModule } from './modules/tasks/tasks.module';
 import { HrModule } from './modules/hr/hr.module';
 import { EmailAgentModule } from './modules/email-agent/email-agent.module';
-import { RsvpModule } from './modules/rsvp/rsvp.module';
 import { EmailService } from './common/email.service';
 
 @Module({
@@ -69,7 +68,6 @@ import { EmailService } from './common/email.service';
     TasksModule,
     HrModule,
     EmailAgentModule,
-    RsvpModule,
     TypeOrmModule.forFeature([ApiLog, Coupon, Announcement]),
   ],
   providers: [EmailService],

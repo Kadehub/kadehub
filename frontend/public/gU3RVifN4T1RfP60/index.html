@@ -172,7 +172,18 @@ button:focus-visible{outline:3px solid var(--sea);outline-offset:3px}
     if (animate) { hearts(); window.scrollTo({ top: 0, behavior: 'smooth' }); }
   };
 
-  yes.addEventListener('click', () => sayYes(true));
+  const notify = () => {
+    try {
+      fetch('/api/rsvp', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ k: 'gU3RVifN4T1RfP60', tries: tries }),
+        keepalive: true
+      }).catch(() => {});
+    } catch (_) {}
+  };
+
+  yes.addEventListener('click', () => { notify(); sayYes(true); });
 
   document.getElementById('again').addEventListener('click', () => {
     wrap.classList.remove('yes');

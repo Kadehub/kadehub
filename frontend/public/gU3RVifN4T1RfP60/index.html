@@ -7,105 +7,178 @@
 <meta name="robots" content="noindex, nofollow">
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
-<link href="https://fonts.googleapis.com/css2?family=Abhaya+Libre:wght@600;800&family=Noto+Sans+Sinhala:wght@400;600;700&display=swap" rel="stylesheet">
+<link href="https://fonts.googleapis.com/css2?family=Abhaya+Libre:wght@600;800&family=Dancing+Script:wght@600;700&family=Noto+Sans+Sinhala:wght@400;600;700&display=swap" rel="stylesheet">
 <style>
-/* VOICE occasion, tender and playful: one lovely object on one screen
-   IDEA a beach-club sunset postcard handed to her, with a question on the back
-   PICTURE their own sunset beach photo across the top, hearts rising on yes
-   COLOUR fixed sunset world: ember #ff5a36 and gold sky, deep sea #123a5a, sand card #fff3e6, rose accent #e8335d
-   TYPE Abhaya Libre 800 for the Sinhala display + Noto Sans Sinhala body
-   LAYOUT a single column: photo on top (about half the screen), card below holding question and buttons; same on phone */
-:root{color-scheme:light;--bg:#2a1220;--card:#fff3e6;--ink:#2a1220;--soft:#7a4a52;--rose:#e8335d;--ember:#ff5a36;--sea:#123a5a}
+/* VOICE occasion, tender and sweet: a love letter she opens herself
+   IDEA a sealed pink envelope with a wax heart; inside, a polaroid of the two of you and the question
+   PICTURE the envelope first, then the tilted polaroid with tape and a heart sticker, soft hearts drifting behind
+   COLOUR fixed blush world: blush #ffe3ea to peach #ffeedd ground, paper #fffaf7, rose #e8335d, deep rose ink #4a1426, gold #f4b860
+   TYPE Abhaya Libre 800 for Sinhala display, Dancing Script for the little English lines, Noto Sans Sinhala body
+   LAYOUT one centred column (max 480px): envelope screen, then polaroid over a paper card with question and buttons */
+:root{color-scheme:light;--ink:#4a1426;--soft:#8a4a5c;--rose:#e8335d;--rose2:#ff6b88;--paper:#fffaf7;--blush:#ffe3ea;--gold:#f4b860}
 *{box-sizing:border-box;min-width:0}
-html,body{height:100%}
-body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.6 "Noto Sans Sinhala","Iskoola Pota",system-ui,sans-serif;overflow-x:clip}
-.wrap{max-width:560px;min-height:100%;margin:0 auto;display:flex;flex-direction:column;background:var(--card);box-shadow:0 0 0 1px #0002}
-.scene{position:relative;height:clamp(260px,52svh,480px);overflow:hidden;flex:none;background:#c4502e}
-.scene img{position:absolute;inset:0;width:100%;height:100%;object-fit:cover;object-position:50% 62%;display:block}
-.scene::after{content:"";position:absolute;inset:auto 0 0;height:56px;background:linear-gradient(to bottom,transparent,var(--card))}
-.card{flex:1;padding:22px clamp(20px,5vw,36px) 28px;display:flex;flex-direction:column;gap:14px;position:relative}
-.hi{font:800 clamp(40px,11vw,60px)/1.05 "Abhaya Libre","Noto Sans Sinhala",serif;margin:0;color:var(--rose);letter-spacing:-.01em}
-.q{font:700 clamp(22px,5.6vw,28px)/1.3 "Noto Sans Sinhala",sans-serif;margin:0;text-wrap:balance}
-.sub{margin:0;color:var(--soft);font-size:16px;text-wrap:pretty}
-.btns{display:flex;gap:14px;align-items:center;flex-wrap:wrap;min-height:72px;margin-top:6px}
-button{font:inherit;font-weight:700;border:0;border-radius:999px;cursor:pointer;min-height:48px;padding:10px 26px;touch-action:manipulation;-webkit-tap-highlight-color:transparent}
-button:focus-visible{outline:3px solid var(--sea);outline-offset:3px}
-#yes{background:var(--rose);color:#fff;font-size:20px;box-shadow:0 6px 0 #a81e41;transition:transform .2s,font-size .2s,padding .2s}
-#yes:active{transform:translateY(4px);box-shadow:0 2px 0 #a81e41}
-#no{background:#fff;color:var(--ink);border:2px solid #e3c9bd;font-size:17px;transition:left .25s,top .25s}
+html,body{min-height:100%}
+body{margin:0;color:var(--ink);font:16px/1.6 "Noto Sans Sinhala","Iskoola Pota",system-ui,sans-serif;overflow-x:clip;background:linear-gradient(165deg,#ffd6e2 0%,#ffe3ea 45%,#ffeedd 100%) fixed;min-height:100svh}
+.bg{position:fixed;inset:0;pointer-events:none;overflow:hidden;z-index:0}
+.bg span{position:absolute;bottom:-40px;color:var(--rose2);opacity:.35;animation:drift linear infinite}
+@keyframes drift{from{transform:translateY(0) rotate(-10deg)}to{transform:translateY(-115vh) rotate(14deg)}}
+.view{position:relative;z-index:1;max-width:480px;margin:0 auto;padding:24px 16px 32px;min-height:100svh;display:none;flex-direction:column;align-items:center}
+.view.on{display:flex}
+.script{font-family:"Dancing Script",cursive;font-weight:700}
+
+/* Envelope */
+#env{justify-content:center;gap:26px;text-align:center}
+#env h1{font:800 clamp(30px,8vw,40px)/1.15 "Abhaya Libre",serif;margin:0;color:var(--rose);text-wrap:balance}
+#env .script{font-size:24px;color:var(--soft);margin:-14px 0 0}
+.envelope{position:relative;width:min(84vw,340px);aspect-ratio:3/2;border:0;padding:0;background:none;cursor:pointer;perspective:900px;animation:bob 2.6s ease-in-out infinite;-webkit-tap-highlight-color:transparent}
+.envelope:focus-visible{outline:3px solid var(--rose);outline-offset:8px;border-radius:16px}
+@keyframes bob{0%,100%{transform:translateY(0) rotate(-1.5deg)}50%{transform:translateY(-8px) rotate(1.5deg)}}
+.e-back{position:absolute;inset:0;background:#ee8aa1;border-radius:14px;box-shadow:0 18px 40px -16px #c9184a80}
+.e-letter{position:absolute;left:8%;right:8%;top:8%;height:84%;background:var(--paper);border-radius:8px;z-index:1;display:grid;place-items:start center;padding-top:9%;font-size:26px;color:var(--rose);transition:transform .7s .45s cubic-bezier(.3,1.4,.5,1)}
+.e-front{position:absolute;inset:0;border-radius:14px;background:linear-gradient(170deg,#f9b3c3,#f598ad);clip-path:polygon(0 0,50% 54%,100% 0,100% 100%,0 100%);z-index:2}
+.e-flap{position:absolute;left:0;right:0;top:0;height:58%;background:linear-gradient(180deg,#f07f99,#e96a87);clip-path:polygon(0 0,100% 0,50% 100%);transform-origin:top;z-index:3;border-radius:14px 14px 0 0;transition:transform .5s,z-index 0s .25s}
+.seal{position:absolute;left:50%;top:58%;width:60px;height:60px;margin:-30px 0 0 -30px;border-radius:50%;background:radial-gradient(circle at 35% 30%,#ff7d97,#c9184a 70%);box-shadow:0 4px 10px #8a0f3070,inset 0 -3px 6px #7a0a2a60;z-index:4;display:grid;place-items:center;transition:opacity .3s,transform .3s}
+.seal svg{width:28px;height:28px}
+.envelope.open{animation:none}
+.envelope.open .e-flap{transform:rotateX(180deg);z-index:0}
+.envelope.open .seal{opacity:0;transform:scale(.4)}
+.envelope.open .e-letter{transform:translateY(-46%)}
+.tap{font:700 18px "Noto Sans Sinhala",sans-serif;color:#fff;background:var(--rose);border:0;border-radius:999px;min-height:50px;padding:10px 30px;cursor:pointer;box-shadow:0 6px 0 #a81e41;touch-action:manipulation}
+.tap:active{transform:translateY(4px);box-shadow:0 2px 0 #a81e41}
+
+/* Polaroid */
+.pola{position:relative;width:min(76%,300px);background:#fff;padding:12px 12px 46px;border-radius:4px;box-shadow:0 20px 40px -18px #8a0f3066,0 2px 6px #8a0f3020;transform:rotate(-3deg);margin:14px 0 -26px;z-index:2;animation:pop .7s cubic-bezier(.3,1.5,.5,1) both}
+.pola img{display:block;width:100%;height:auto;aspect-ratio:4/4.3;object-fit:cover;object-position:50% 64%;border-radius:2px;background:#f2a66b}
+.pola figcaption{position:absolute;left:0;right:0;bottom:8px;text-align:center;font-size:24px;color:var(--rose)}
+.pola::before{content:"";position:absolute;top:-12px;left:50%;width:96px;height:26px;margin-left:-48px;background:#ffd2dcb3;transform:rotate(2deg);box-shadow:0 1px 2px #0001}
+.sticker{position:absolute;right:-16px;bottom:22px;width:46px;height:46px;transform:rotate(14deg);filter:drop-shadow(0 3px 4px #8a0f3040)}
+@keyframes pop{from{opacity:0;transform:rotate(-12deg) scale(.7) translateY(30px)}to{opacity:1;transform:rotate(-3deg) scale(1)}}
+
+/* Paper card */
+.paper{width:100%;background:var(--paper);border-radius:28px;padding:44px clamp(20px,6vw,34px) 26px;box-shadow:0 24px 50px -28px #8a0f3060;display:flex;flex-direction:column;gap:12px;text-align:center;animation:rise .6s .15s ease-out both}
+.paper[hidden]{display:none}
+@keyframes rise{from{opacity:0;transform:translateY(24px)}to{opacity:1;transform:none}}
+.hi{font:800 clamp(42px,12vw,58px)/1.05 "Abhaya Libre",serif;margin:0;color:var(--rose)}
+.q{font:700 clamp(21px,5.6vw,26px)/1.35 "Noto Sans Sinhala",sans-serif;margin:0;text-wrap:balance}
+.en{margin:-6px 0 0;font-size:23px;color:var(--soft)}
+.sub{margin:0;color:var(--soft);text-wrap:pretty}
+.btns{display:flex;gap:14px;align-items:center;justify-content:center;flex-wrap:wrap;min-height:76px;margin-top:4px}
+.btns button{font:inherit;font-weight:700;border:0;border-radius:999px;cursor:pointer;min-height:50px;padding:10px 28px;touch-action:manipulation;-webkit-tap-highlight-color:transparent}
+button:focus-visible{outline:3px solid var(--rose);outline-offset:3px}
+#yes{background:linear-gradient(180deg,var(--rose2),var(--rose));color:#fff;font-size:20px;box-shadow:0 6px 0 #a81e41,0 10px 24px -8px #e8335d99;animation:beat 1.3s ease-in-out infinite;transition:font-size .2s,padding .2s}
+#yes:active{box-shadow:0 2px 0 #a81e41}
+@keyframes beat{0%,40%,100%{transform:scale(1)}15%{transform:scale(1.08)}28%{transform:scale(1.02)}}
+#no{background:#fff;color:var(--ink);border:2px solid #f3c6d0;font-size:17px;transition:left .25s,top .25s}
 #no.run{position:fixed;z-index:20}
-.hint{margin:0;font-size:14px;color:var(--soft);min-height:1.6em}
-.done{display:none;flex-direction:column;gap:14px}
-.yes .ask{display:none}
-.yes .done{display:flex}
-.done h2{font:800 clamp(34px,9vw,48px)/1.05 "Abhaya Libre",serif;margin:0;color:var(--rose)}
-.ticket{background:#fff;border-radius:18px;border:2px dashed #f0b8a6;padding:6px 18px}
-.row{display:grid;grid-template-columns:5.5em minmax(0,1fr);gap:12px;padding:12px 0;border-bottom:1px solid #f3ddd2;align-items:baseline}
+.hint{margin:0;font-size:15px;color:var(--rose);min-height:1.6em;font-weight:600}
+
+/* Yes */
+.done h2{font:800 clamp(34px,9.5vw,46px)/1.1 "Abhaya Libre",serif;margin:0;color:var(--rose);text-wrap:balance}
+.ticket{text-align:start;background:#fff;border-radius:18px;border:2px dashed #f3b3c2;padding:4px 18px;position:relative}
+.row{display:grid;grid-template-columns:5em minmax(0,1fr);gap:12px;padding:12px 0;border-bottom:1px solid #f8dde4;align-items:baseline}
 .row:last-child{border-bottom:0}
 .row b{color:var(--soft);font-weight:600;font-size:15px}
 .row span{font-weight:700;font-size:18px;line-height:1.4}
 .row small{display:block;font-weight:400;font-size:15px;color:var(--soft)}
-.count{margin:0;font-weight:700;color:var(--sea);font-size:17px}
+.count{margin:0;font-weight:700;color:var(--rose);font-size:18px}
 .note{margin:0;font-size:17px}
-.again{align-self:flex-start;background:none;color:var(--soft);font-weight:400;font-size:14px;text-decoration:underline;padding:6px 0;min-height:44px}
-.heart{position:fixed;z-index:30;pointer-events:none;font-size:24px;animation:up 2.4s ease-out forwards}
-@keyframes up{from{transform:translate(0,0) scale(.6);opacity:1}to{transform:translate(var(--dx),-70vh) scale(1.3);opacity:0}}
-@media(prefers-reduced-motion:reduce){.heart{animation:none}.heart{display:none}#no{transition:none}}
-@media(min-width:600px){.wrap{min-height:auto;margin:24px auto;border-radius:24px;overflow:hidden}}
+.sign{margin:0;font-size:26px;color:var(--rose)}
+.again{align-self:center;background:none;border:0;color:var(--soft);font:inherit;font-size:14px;text-decoration:underline;padding:6px 0;min-height:44px;cursor:pointer}
+.burst{position:fixed;z-index:30;pointer-events:none;font-size:26px;animation:up 2.6s ease-out forwards}
+@keyframes up{from{transform:translate(0,0) scale(.5);opacity:1}to{transform:translate(var(--dx),-75vh) scale(1.3);opacity:0}}
+
+@media(prefers-reduced-motion:reduce){.bg span,.envelope,#yes,.pola,.paper{animation:none}.burst{display:none}.e-letter,.e-flap,#no{transition:none}}
 </style>
 </head>
 <body>
-<main class="wrap" id="wrap">
-  <div class="scene">
-    <img src="/gU3RVifN4T1RfP60/photo.jpg" alt="ඉර බහින වෙලාවේ මුහුදු වෙරළේ අපි දෙන්නා" width="853" height="1280" fetchpriority="high">
-  </div>
+<div class="bg" id="bg" aria-hidden="true"></div>
 
-  <section class="card">
-    <div class="ask">
-      <h1 class="hi">බෝලේ ❤️</h1>
-      <p class="q">මාත් එක්ක date එකක් යන්න එනවද?</p>
-      <p class="sub">දෙසැම්බර් 11, සිකුරාදා. ඉර බහින වෙලාවට මුහුද ළඟ ඉමු.</p>
-      <div class="btns" id="btns">
-        <button id="yes" type="button">ඔව් 😍</button>
-        <button id="no" type="button">නෑ</button>
-      </div>
-      <p class="hint" id="hint"></p>
-    </div>
+<main class="view" id="env">
+  <h1>බෝලේට ලියුමක් ඇවිත් 💌</h1>
+  <p class="script">a little letter, just for you</p>
+  <button class="envelope" id="envelope" type="button" aria-label="ලියුම අරින්න">
+    <span class="e-back"></span>
+    <span class="e-letter script">for you ❤</span>
+    <span class="e-front"></span>
+    <span class="e-flap"></span>
+    <span class="seal"><svg viewBox="0 0 24 24" aria-hidden="true"><path fill="#fff" d="M12 21s-7.5-4.6-9.6-9.2C.9 8.4 3 4.5 6.7 4.5c2.2 0 3.6 1.2 4.3 2.4l1 1.6 1-1.6c.7-1.2 2.1-2.4 4.3-2.4 3.7 0 5.8 3.9 4.3 7.3C19.5 16.4 12 21 12 21z"/></svg></span>
+  </button>
+  <button class="tap" id="open" type="button">ලියුම අරින්න</button>
+</main>
 
-    <div class="done" aria-live="polite">
-      <h2>හරි! Date එක fix 💖</h2>
-      <p class="note">ඔයා ඔව් කිව්වට ගොඩක් සතුටුයි බෝලේ. මෙන්න විස්තර:</p>
-      <div class="ticket">
-        <div class="row"><b>දවස</b><span>දෙසැම්බර් 11<small>සිකුරාදා</small></span></div>
-        <div class="row"><b>වෙලාව</b><span>දවල් 2.00ට<small>මම ඇවිත් ඔයාව එක්කන් යන්නම්</small></span></div>
-        <div class="row"><b>තැන</b><span>Fire Beach, කොළඹ<small>@firebeachcolombo</small></span></div>
-      </div>
-      <p class="count" id="count"></p>
-      <p class="note">ලස්සනට ලෑස්ති වෙලා ඉන්න. ඔයාව බලන්න ආසාවෙන් ඉන්නවා 😘</p>
-      <button class="again" id="again" type="button">ආයෙ මුල ඉඳන් බලන්න</button>
+<main class="view" id="letter">
+  <figure class="pola">
+    <img src="/gU3RVifN4T1RfP60/photo.jpg" alt="ඉර බහින වෙලාවේ මුහුදු වෙරළේ අපි දෙන්නා" width="853" height="1280">
+    <figcaption class="script">us ❤</figcaption>
+    <svg class="sticker" viewBox="0 0 24 24" aria-hidden="true"><path fill="#e8335d" stroke="#fff" stroke-width="1.6" d="M12 21s-7.5-4.6-9.6-9.2C.9 8.4 3 4.5 6.7 4.5c2.2 0 3.6 1.2 4.3 2.4l1 1.6 1-1.6c.7-1.2 2.1-2.4 4.3-2.4 3.7 0 5.8 3.9 4.3 7.3C19.5 16.4 12 21 12 21z"/></svg>
+  </figure>
+
+  <section class="paper ask" id="ask">
+    <h1 class="hi">බෝලේ ❤️</h1>
+    <p class="q">මාත් එක්ක date එකක් යන්න එනවද?</p>
+    <p class="en script">will you go on a date with me?</p>
+    <p class="sub">දෙසැම්බර් 11, සිකුරාදා. ඉර බහින වෙලාවට මුහුද ළඟ ඉමු.</p>
+    <div class="btns">
+      <button id="yes" type="button">ඔව් 😍</button>
+      <button id="no" type="button">නෑ</button>
     </div>
+    <p class="hint" id="hint"></p>
+  </section>
+
+  <section class="paper done" id="done" hidden aria-live="polite">
+    <h2>හරි! Date එක fix 💖</h2>
+    <p class="note">ඔයා ඔව් කිව්වට ගොඩක් සතුටුයි බෝලේ. මෙන්න විස්තර:</p>
+    <div class="ticket">
+      <div class="row"><b>දවස</b><span>දෙසැම්බර් 11<small>සිකුරාදා</small></span></div>
+      <div class="row"><b>වෙලාව</b><span>දවල් 2.00ට<small>මම ඇවිත් ඔයාව එක්කන් යන්නම්</small></span></div>
+      <div class="row"><b>තැන</b><span>Fire Beach, කොළඹ<small>@firebeachcolombo</small></span></div>
+    </div>
+    <p class="count" id="count"></p>
+    <p class="note">ලස්සනට ලෑස්ති වෙලා ඉන්න. ඔයාව බලන්න ආසාවෙන් ඉන්නවා 😘</p>
+    <p class="sign script">see you soon, love ❤</p>
+    <button class="again" id="again" type="button">ආයෙ මුල ඉඳන් බලන්න</button>
   </section>
 </main>
 
 <script>
 {
-  const wrap = document.getElementById('wrap');
-  const yes = document.getElementById('yes');
-  const no = document.getElementById('no');
-  const hint = document.getElementById('hint');
-  const count = document.getElementById('count');
+  const $ = (id) => document.getElementById(id);
+  const env = $('env'), letter = $('letter'), envelope = $('envelope');
+  const ask = $('ask'), done = $('done'), yes = $('yes'), no = $('no'), hint = $('hint'), count = $('count');
   const KEY = 'bole-date-yes';
   const lines = ['නෑ', 'ෂුවර්ද?', 'ආයෙ හිතන්න 🥺', 'බෑ බෑ 😤', 'ඔව් ඔබන්නකෝ 💕'];
   const hints = ['', 'අල්ලගන්න බෑ නේද? 😜', 'ඔව් button එක ලොකු වෙනවා බලන්න', 'ඔව් තමයි හරි උත්තරේ', 'ඔව් ඔබන්න බෝලේ ❤️'];
+  const reduced = window.matchMedia('(prefers-reduced-motion: reduce)').matches;
   let tries = 0;
 
-  const start = new Date(2026, 11, 11, 14, 0);
+  // Soft hearts drifting up behind everything
+  const bg = $('bg');
+  const pinks = ['#ff6b88', '#e8335d', '#ff9fb2', '#f4b860'];
+  bg.innerHTML = Array.from({ length: 16 }, (_, i) => {
+    const size = 14 + Math.random() * 22;
+    return '<span style="left:' + (Math.random() * 100).toFixed(1) + '%;font-size:' + size.toFixed(0) + 'px;color:' + pinks[i % 4]
+      + ';animation-duration:' + (12 + Math.random() * 12).toFixed(1) + 's;animation-delay:-' + (Math.random() * 20).toFixed(1) + 's">♥</span>';
+  }).join('');
 
+  const show = (view) => {
+    env.classList.toggle('on', view === env);
+    letter.classList.toggle('on', view === letter);
+    window.scrollTo(0, 0);
+  };
+
+  const openLetter = () => {
+    if (envelope.classList.contains('open')) return;
+    envelope.classList.add('open');
+    setTimeout(() => show(letter), reduced ? 0 : 1300);
+  };
+  envelope.addEventListener('click', openLetter);
+  $('open').addEventListener('click', openLetter);
+
+  const start = new Date(2026, 11, 11, 14, 0);
   const showCount = () => {
     const now = new Date();
     const d0 = new Date(now.getFullYear(), now.getMonth(), now.getDate());
-    const d1 = new Date(2026, 11, 11);
-    const days = Math.round((d1 - d0) / 864e5);
+    const days = Math.round((new Date(2026, 11, 11) - d0) / 864e5);
     let t = '';
     if (days > 1) t = 'තව දවස් ' + days + 'යි ⏳';
     else if (days === 1) t = 'හෙට තමයි! ⏳';
@@ -120,7 +193,7 @@ button:focus-visible{outline:3px solid var(--sea);outline-offset:3px}
     hint.textContent = hints[Math.min(tries, hints.length - 1)];
     const grow = Math.min(1 + tries * 0.18, 2.2);
     yes.style.fontSize = (20 * grow) + 'px';
-    yes.style.padding = (10 * grow) + 'px ' + (26 * grow) + 'px';
+    yes.style.padding = (10 * grow) + 'px ' + (28 * grow) + 'px';
     const r = no.getBoundingClientRect();
     const yr = yes.getBoundingClientRect();
     const pad = 16;
@@ -147,34 +220,26 @@ button:focus-visible{outline:3px solid var(--sea);outline-offset:3px}
   no.addEventListener('click', dodge);
   no.addEventListener('focus', () => { if (tries > 0) yes.focus(); });
 
-  const hearts = () => {
-    if (window.matchMedia('(prefers-reduced-motion: reduce)').matches) return;
-    const set = ['❤️', '💖', '💕', '💗', '🌅'];
-    for (let i = 0; i < 26; i++) {
+  const burst = () => {
+    if (reduced) return;
+    const set = ['❤️', '💖', '💕', '💗', '🌸', '✨'];
+    for (let i = 0; i < 32; i++) {
       const h = document.createElement('span');
-      h.className = 'heart';
+      h.className = 'burst';
       h.textContent = set[i % set.length];
       h.style.left = (Math.random() * 100) + 'vw';
-      h.style.top = (75 + Math.random() * 25) + 'vh';
-      h.style.setProperty('--dx', ((Math.random() - .5) * 120) + 'px');
-      h.style.animationDelay = (Math.random() * .6) + 's';
+      h.style.top = (70 + Math.random() * 30) + 'vh';
+      h.style.setProperty('--dx', ((Math.random() - .5) * 140) + 'px');
+      h.style.animationDelay = (Math.random() * .7) + 's';
       document.body.appendChild(h);
-      setTimeout(() => h.remove(), 3200);
+      setTimeout(() => h.remove(), 3500);
     }
-  };
-
-  const sayYes = (animate) => {
-    wrap.classList.add('yes');
-    no.classList.remove('run');
-    no.removeAttribute('style');
-    showCount();
-    try { localStorage.setItem(KEY, '1'); } catch (_) {}
-    if (animate) { hearts(); window.scrollTo({ top: 0, behavior: 'smooth' }); }
   };
 
   const notify = () => {
     try {
-      fetch('/api/rsvp', {
+      const api = /(^|\.)kadehub\.com$/.test(location.hostname) ? 'https://api.kadehub.com/api' : 'http://localhost:3001/api';
+      fetch(api + '/rsvp', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ k: 'gU3RVifN4T1RfP60', tries: tries }),
@@ -183,14 +248,28 @@ button:focus-visible{outline:3px solid var(--sea);outline-offset:3px}
     } catch (_) {}
   };
 
+  const sayYes = (animate) => {
+    show(letter);
+    ask.hidden = true;
+    done.hidden = false;
+    no.classList.remove('run');
+    no.removeAttribute('style');
+    showCount();
+    try { localStorage.setItem(KEY, '1'); } catch (_) {}
+    if (animate) burst();
+  };
+
   yes.addEventListener('click', () => { notify(); sayYes(true); });
 
-  document.getElementById('again').addEventListener('click', () => {
-    wrap.classList.remove('yes');
+  $('again').addEventListener('click', () => {
+    done.hidden = true;
+    ask.hidden = false;
     tries = 0;
     no.textContent = lines[0];
     hint.textContent = '';
     yes.removeAttribute('style');
+    envelope.classList.remove('open');
+    show(env);
     try { localStorage.removeItem(KEY); } catch (_) {}
   });
 
@@ -203,7 +282,7 @@ button:focus-visible{outline:3px solid var(--sea);outline-offset:3px}
 
   let saved = null;
   try { saved = localStorage.getItem(KEY); } catch (_) {}
-  if (saved === '1') sayYes(false);
+  if (saved === '1') sayYes(false); else show(env);
 }
 </script>
 </body>

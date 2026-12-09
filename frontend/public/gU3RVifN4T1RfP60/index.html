@@ -1,0 +1,199 @@
+<!DOCTYPE html>
+<html lang="si">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>බෝලේ, date එකක් යමුද?</title>
+<meta name="robots" content="noindex, nofollow">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Abhaya+Libre:wght@600;800&family=Noto+Sans+Sinhala:wght@400;600;700&display=swap" rel="stylesheet">
+<style>
+/* VOICE occasion, tender and playful: one lovely object on one screen
+   IDEA a beach-club sunset postcard handed to her, with a question on the back
+   PICTURE their own sunset beach photo across the top, hearts rising on yes
+   COLOUR fixed sunset world: ember #ff5a36 and gold sky, deep sea #123a5a, sand card #fff3e6, rose accent #e8335d
+   TYPE Abhaya Libre 800 for the Sinhala display + Noto Sans Sinhala body
+   LAYOUT a single column: photo on top (about half the screen), card below holding question and buttons; same on phone */
+:root{color-scheme:light;--bg:#2a1220;--card:#fff3e6;--ink:#2a1220;--soft:#7a4a52;--rose:#e8335d;--ember:#ff5a36;--sea:#123a5a}
+*{box-sizing:border-box;min-width:0}
+html,body{height:100%}
+body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.6 "Noto Sans Sinhala","Iskoola Pota",system-ui,sans-serif;overflow-x:clip}
+.wrap{max-width:560px;min-height:100%;margin:0 auto;display:flex;flex-direction:column;background:var(--card);box-shadow:0 0 0 1px #0002}
+.scene{position:relative;height:clamp(260px,52svh,480px);overflow:hidden;flex:none;background:#c4502e}
+.scene img{position:absolute;inset:0;width:100%;height:100%;object-fit:cover;object-position:50% 62%;display:block}
+.scene::after{content:"";position:absolute;inset:auto 0 0;height:56px;background:linear-gradient(to bottom,transparent,var(--card))}
+.card{flex:1;padding:22px clamp(20px,5vw,36px) 28px;display:flex;flex-direction:column;gap:14px;position:relative}
+.hi{font:800 clamp(40px,11vw,60px)/1.05 "Abhaya Libre","Noto Sans Sinhala",serif;margin:0;color:var(--rose);letter-spacing:-.01em}
+.q{font:700 clamp(22px,5.6vw,28px)/1.3 "Noto Sans Sinhala",sans-serif;margin:0;text-wrap:balance}
+.sub{margin:0;color:var(--soft);font-size:16px;text-wrap:pretty}
+.btns{display:flex;gap:14px;align-items:center;flex-wrap:wrap;min-height:72px;margin-top:6px}
+button{font:inherit;font-weight:700;border:0;border-radius:999px;cursor:pointer;min-height:48px;padding:10px 26px;touch-action:manipulation;-webkit-tap-highlight-color:transparent}
+button:focus-visible{outline:3px solid var(--sea);outline-offset:3px}
+#yes{background:var(--rose);color:#fff;font-size:20px;box-shadow:0 6px 0 #a81e41;transition:transform .2s,font-size .2s,padding .2s}
+#yes:active{transform:translateY(4px);box-shadow:0 2px 0 #a81e41}
+#no{background:#fff;color:var(--ink);border:2px solid #e3c9bd;font-size:17px;transition:left .25s,top .25s}
+#no.run{position:fixed;z-index:20}
+.hint{margin:0;font-size:14px;color:var(--soft);min-height:1.6em}
+.done{display:none;flex-direction:column;gap:14px}
+.yes .ask{display:none}
+.yes .done{display:flex}
+.done h2{font:800 clamp(34px,9vw,48px)/1.05 "Abhaya Libre",serif;margin:0;color:var(--rose)}
+.ticket{background:#fff;border-radius:18px;border:2px dashed #f0b8a6;padding:6px 18px}
+.row{display:grid;grid-template-columns:5.5em minmax(0,1fr);gap:12px;padding:12px 0;border-bottom:1px solid #f3ddd2;align-items:baseline}
+.row:last-child{border-bottom:0}
+.row b{color:var(--soft);font-weight:600;font-size:15px}
+.row span{font-weight:700;font-size:18px;line-height:1.4}
+.row small{display:block;font-weight:400;font-size:15px;color:var(--soft)}
+.count{margin:0;font-weight:700;color:var(--sea);font-size:17px}
+.note{margin:0;font-size:17px}
+.again{align-self:flex-start;background:none;color:var(--soft);font-weight:400;font-size:14px;text-decoration:underline;padding:6px 0;min-height:44px}
+.heart{position:fixed;z-index:30;pointer-events:none;font-size:24px;animation:up 2.4s ease-out forwards}
+@keyframes up{from{transform:translate(0,0) scale(.6);opacity:1}to{transform:translate(var(--dx),-70vh) scale(1.3);opacity:0}}
+@media(prefers-reduced-motion:reduce){.heart{animation:none}.heart{display:none}#no{transition:none}}
+@media(min-width:600px){.wrap{min-height:auto;margin:24px auto;border-radius:24px;overflow:hidden}}
+</style>
+</head>
+<body>
+<main class="wrap" id="wrap">
+  <div class="scene">
+    <img src="/gU3RVifN4T1RfP60/photo.jpg" alt="ඉර බහින වෙලාවේ මුහුදු වෙරළේ අපි දෙන්නා" width="853" height="1280" fetchpriority="high">
+  </div>
+
+  <section class="card">
+    <div class="ask">
+      <h1 class="hi">බෝලේ ❤️</h1>
+      <p class="q">මාත් එක්ක date එකක් යන්න එනවද?</p>
+      <p class="sub">දෙසැම්බර් 11, සිකුරාදා. ඉර බහින වෙලාවට මුහුද ළඟ ඉමු.</p>
+      <div class="btns" id="btns">
+        <button id="yes" type="button">ඔව් 😍</button>
+        <button id="no" type="button">නෑ</button>
+      </div>
+      <p class="hint" id="hint"></p>
+    </div>
+
+    <div class="done" aria-live="polite">
+      <h2>හරි! Date එක fix 💖</h2>
+      <p class="note">ඔයා ඔව් කිව්වට ගොඩක් සතුටුයි බෝලේ. මෙන්න විස්තර:</p>
+      <div class="ticket">
+        <div class="row"><b>දවස</b><span>දෙසැම්බර් 11<small>සිකුරාදා</small></span></div>
+        <div class="row"><b>වෙලාව</b><span>දවල් 2.00ට<small>මම ඇවිත් ඔයාව එක්කන් යන්නම්</small></span></div>
+        <div class="row"><b>තැන</b><span>Fire Beach, කොළඹ<small>@firebeachcolombo</small></span></div>
+      </div>
+      <p class="count" id="count"></p>
+      <p class="note">ලස්සනට ලෑස්ති වෙලා ඉන්න. ඔයාව බලන්න ආසාවෙන් ඉන්නවා 😘</p>
+      <button class="again" id="again" type="button">ආයෙ මුල ඉඳන් බලන්න</button>
+    </div>
+  </section>
+</main>
+
+<script>
+{
+  const wrap = document.getElementById('wrap');
+  const yes = document.getElementById('yes');
+  const no = document.getElementById('no');
+  const hint = document.getElementById('hint');
+  const count = document.getElementById('count');
+  const KEY = 'bole-date-yes';
+  const lines = ['නෑ', 'ෂුවර්ද?', 'ආයෙ හිතන්න 🥺', 'බෑ බෑ 😤', 'ඔව් ඔබන්නකෝ 💕'];
+  const hints = ['', 'අල්ලගන්න බෑ නේද? 😜', 'ඔව් button එක ලොකු වෙනවා බලන්න', 'ඔව් තමයි හරි උත්තරේ', 'ඔව් ඔබන්න බෝලේ ❤️'];
+  let tries = 0;
+
+  const start = new Date(2026, 11, 11, 14, 0);
+
+  const showCount = () => {
+    const now = new Date();
+    const d0 = new Date(now.getFullYear(), now.getMonth(), now.getDate());
+    const d1 = new Date(2026, 11, 11);
+    const days = Math.round((d1 - d0) / 864e5);
+    let t = '';
+    if (days > 1) t = 'තව දවස් ' + days + 'යි ⏳';
+    else if (days === 1) t = 'හෙට තමයි! ⏳';
+    else if (days === 0) t = now < start ? 'අද තමයි! දවල් 2ට එනවා 🚗' : 'අද අපේ දවස 💖';
+    count.textContent = t;
+  };
+
+  const dodge = (e) => {
+    if (e) e.preventDefault();
+    tries++;
+    no.textContent = lines[Math.min(tries, lines.length - 1)];
+    hint.textContent = hints[Math.min(tries, hints.length - 1)];
+    const grow = Math.min(1 + tries * 0.18, 2.2);
+    yes.style.fontSize = (20 * grow) + 'px';
+    yes.style.padding = (10 * grow) + 'px ' + (26 * grow) + 'px';
+    const r = no.getBoundingClientRect();
+    const yr = yes.getBoundingClientRect();
+    const pad = 16;
+    const maxX = window.innerWidth - r.width - pad;
+    const maxY = window.innerHeight - r.height - pad;
+    let x, y, n = 0;
+    do {
+      x = pad + Math.random() * Math.max(0, maxX - pad);
+      y = pad + Math.random() * Math.max(0, maxY - pad);
+      n++;
+    } while (n < 20 && x < yr.right + 10 && x + r.width > yr.left - 10 && y < yr.bottom + 10 && y + r.height > yr.top - 10);
+    if (!no.classList.contains('run')) {
+      no.style.left = r.left + 'px';
+      no.style.top = r.top + 'px';
+      no.classList.add('run');
+      no.getBoundingClientRect();
+    }
+    no.style.left = x + 'px';
+    no.style.top = y + 'px';
+  };
+
+  no.addEventListener('pointerenter', (e) => { if (e.pointerType === 'mouse') dodge(); });
+  no.addEventListener('pointerdown', dodge);
+  no.addEventListener('click', dodge);
+  no.addEventListener('focus', () => { if (tries > 0) yes.focus(); });
+
+  const hearts = () => {
+    if (window.matchMedia('(prefers-reduced-motion: reduce)').matches) return;
+    const set = ['❤️', '💖', '💕', '💗', '🌅'];
+    for (let i = 0; i < 26; i++) {
+      const h = document.createElement('span');
+      h.className = 'heart';
+      h.textContent = set[i % set.length];
+      h.style.left = (Math.random() * 100) + 'vw';
+      h.style.top = (75 + Math.random() * 25) + 'vh';
+      h.style.setProperty('--dx', ((Math.random() - .5) * 120) + 'px');
+      h.style.animationDelay = (Math.random() * .6) + 's';
+      document.body.appendChild(h);
+      setTimeout(() => h.remove(), 3200);
+    }
+  };
+
+  const sayYes = (animate) => {
+    wrap.classList.add('yes');
+    no.classList.remove('run');
+    no.removeAttribute('style');
+    showCount();
+    try { localStorage.setItem(KEY, '1'); } catch (_) {}
+    if (animate) { hearts(); window.scrollTo({ top: 0, behavior: 'smooth' }); }
+  };
+
+  yes.addEventListener('click', () => sayYes(true));
+
+  document.getElementById('again').addEventListener('click', () => {
+    wrap.classList.remove('yes');
+    tries = 0;
+    no.textContent = lines[0];
+    hint.textContent = '';
+    yes.removeAttribute('style');
+    try { localStorage.removeItem(KEY); } catch (_) {}
+  });
+
+  window.addEventListener('resize', () => {
+    if (!no.classList.contains('run')) return;
+    const r = no.getBoundingClientRect();
+    no.style.left = Math.max(16, Math.min(r.left, window.innerWidth - r.width - 16)) + 'px';
+    no.style.top = Math.max(16, Math.min(r.top, window.innerHeight - r.height - 16)) + 'px';
+  });
+
+  let saved = null;
+  try { saved = localStorage.getItem(KEY); } catch (_) {}
+  if (saved === '1') sayYes(false);
+}
+</script>
+</body>
+</html>

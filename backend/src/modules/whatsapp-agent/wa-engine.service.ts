@@ -127,7 +127,7 @@ export class WaEngine {
       return;
     }
     if (!(await this.budgetLeft(account))) {
-      await this.store.updateChat(chat.id, { needs_attention: true, attention_reason: 'The AI reached this month\'s budget and did not reply. Please reply yourself, or raise the budget in WhatsApp settings.' });
+      await this.store.updateChat(chat.id, { needs_attention: true, attention_reason: 'The AI reached this month\'s budget and did not reply. Please reply yourself, or ask KadeHub to raise the budget.' });
       return;
     }
 

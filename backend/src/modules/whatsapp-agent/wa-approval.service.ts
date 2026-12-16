@@ -7,6 +7,7 @@ import { decryptWaSecret } from './wa-secrets';
 import { WaApprovalStatus, WaStore, bool } from './wa-store';
 import { colomboMonth } from './wa-pure';
 import { MAX_MONTHLY_BUDGET_USD } from './wa-limits';
+import { WA_DEFAULT_MODEL, WA_MODELS } from '../../database/migrations-whatsapp-agent';
 
 type Admin = { sub: number; tenant_id: number };
 export type ApprovalFilter = 'pending' | 'approved' | 'rejected' | 'suspended' | 'all';
@@ -15,7 +16,7 @@ const esc = (s: unknown) => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&a
 const clampCap = (v: number) => Math.min(MAX_MONTHLY_BUDGET_USD, Math.max(0, Math.round((Number(v) || 0) * 100) / 100));
 
 /** A business's AI limits. Only KadeHub's super admin sets them, because KadeHub pays for Claude. */
-export interface WaAiLimits { monthly_budget_usd?: number; effort?: string; max_replies_per_hour?: number }
+export interface WaAiLimits { monthly_budget_usd?: number; effort?: string; max_replies_per_hour?: number; model?: string }
 
 /** SET clauses for the limits given (clamped); budget_cap_usd follows the budget so older readers agree. */
 function limitsSql(l: WaAiLimits) {
@@ -38,6 +39,11 @@ function limitsSql(l: WaAiLimits) {
     sets.push('max_replies_per_hour = ?');
     params.push(n);
     applied.max_replies_per_hour = n;
+  }
+  if (l.model && (WA_MODELS as readonly string[]).includes(l.model)) {
+    sets.push('model = ?');
+    params.push(l.model);
+    applied.model = l.model;
   }
   return { sets, params, applied };
 }
@@ -131,7 +137,7 @@ export class WaApprovalService {
     const u = this.db.userTable;
     const rows = await this.db.rows(
       `SELECT a.tenant_id, a.phone_number_id, a.waba_id, a.display_phone, a.verified_name, a.approval_status, a.approval_note,
-              a.submitted_at, a.reviewed_at, a.connected_at, a.last_error, a.ai_enabled, a.reply_mode, a.monthly_budget_usd, a.effort, a.max_replies_per_hour,
+              a.submitted_at, a.reviewed_at, a.connected_at, a.last_error, a.ai_enabled, a.reply_mode, a.monthly_budget_usd, a.effort, a.max_replies_per_hour, a.model,
               (SELECT name FROM tenant WHERE id = a.tenant_id) AS tenant_name,
               (SELECT name FROM cod_business WHERE tenant_id = a.tenant_id ORDER BY id LIMIT 1) AS business_name,
               (SELECT email FROM ${u} WHERE tenant_id = a.tenant_id AND role = 'ADMIN' ORDER BY id LIMIT 1) AS owner_email,
@@ -156,6 +162,7 @@ export class WaApprovalService {
       monthly_budget_usd: Number(r.monthly_budget_usd ?? 0),
       effort: (['low', 'medium', 'high'].includes(r.effort) ? r.effort : 'medium') as 'low' | 'medium' | 'high',
       max_replies_per_hour: Number(r.max_replies_per_hour ?? 20),
+      model: String(r.model || WA_DEFAULT_MODEL),
       month_cost_usd: Number(Number(r.month_cost_usd ?? 0).toFixed(2)),
     }));
   }

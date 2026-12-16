@@ -19,6 +19,7 @@ import { WaEngine } from './wa-engine.service';
 import { WaAdminService } from './wa-admin.service';
 import { WaOrdersService } from './wa-orders.service';
 import { ApprovalFilter, WaApprovalService } from './wa-approval.service';
+import { WA_MODELS } from '../../database/migrations-whatsapp-agent';
 
 /** Meta's webhook. Public; every POST must be signed with the seller's own app secret. */
 @Controller('whatsapp/webhook')
@@ -142,6 +143,7 @@ class AiLimitsDto {
   @IsOptional() @Type(() => Number) @IsNumber() @Min(0) @Max(10000) monthly_budget_usd?: number;
   @IsOptional() @IsIn(['low', 'medium', 'high']) effort?: 'low' | 'medium' | 'high';
   @IsOptional() @Type(() => Number) @IsInt() @Min(1) @Max(200) max_replies_per_hour?: number;
+  @IsOptional() @IsIn([...WA_MODELS]) model?: string;
 }
 class NoteDto {
   @IsString() @IsNotEmpty() @MaxLength(500) note: string;

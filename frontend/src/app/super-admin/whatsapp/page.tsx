@@ -30,11 +30,19 @@ interface WaRequest {
   monthly_budget_usd: number;
   effort: Effort;
   max_replies_per_hour: number;
+  model: string;
   month_cost_usd: number;
 }
 
 type Effort = 'low' | 'medium' | 'high';
 const EFFORT_LABEL: Record<Effort, string> = { low: 'Fast', medium: 'Balanced (recommended)', high: 'Most careful' };
+/** Same list as WA_MODELS on the server. Prices are USD per million input / output tokens. */
+const MODELS: { id: string; label: string }[] = [
+  { id: 'claude-haiku-5-5', label: 'Claude Haiku 5.5 (recommended, $0.10 / $0.50)' },
+  { id: 'claude-sonnet-5-5', label: 'Claude Sonnet 5.5 ($2 / $10)' },
+  { id: 'claude-opus-5-5', label: 'Claude Opus 5.5 ($4 / $20)' },
+];
+const modelName = (id: string) => MODELS.find(m => m.id === id)?.label.replace(/ \(.*$/, '') ?? id;
 
 /** What the modal is doing: approve (with the AI limits), change the AI limits, or reject / suspend (with a reason). */
 type Action = { kind: 'approve' | 'ai-limits' | 'reject' | 'suspend'; row: WaRequest } | null;
@@ -56,6 +64,7 @@ export default function WhatsAppApprovalsPage() {
   const [budget, setBudget] = useState('10');
   const [effort, setEffort] = useState<Effort>('medium');
   const [maxReplies, setMaxReplies] = useState('20');
+  const [model, setModel] = useState(MODELS[0].id);
   const [note, setNote] = useState('');
   const [busy, setBusy] = useState(false);
 
@@ -77,6 +86,7 @@ export default function WhatsAppApprovalsPage() {
     setBudget(String(row.monthly_budget_usd));
     setEffort(row.effort);
     setMaxReplies(String(row.max_replies_per_hour));
+    setModel(row.model);
     setNote('');
   };
 
@@ -88,7 +98,7 @@ export default function WhatsAppApprovalsPage() {
     try {
       const path = `/super-admin/whatsapp/${row.tenant_id}/${kind}`;
       if (kind === 'approve' || kind === 'ai-limits') {
-        await api.post(path, { monthly_budget_usd: Number(budget) || 0, effort, max_replies_per_hour: Math.max(1, Math.trunc(Number(maxReplies) || 1)) });
+        await api.post(path, { monthly_budget_usd: Number(budget) || 0, effort, model, max_replies_per_hour: Math.max(1, Math.trunc(Number(maxReplies) || 1)) });
       }
       else await api.post(path, { note: note.trim() });
       toast.success({
@@ -165,7 +175,7 @@ export default function WhatsAppApprovalsPage() {
                       <>
                         <p>AI: <span className="font-semibold">{r.ai_enabled ? (r.reply_mode === 'auto' ? 'on, replies automatically' : 'on, owner approves replies') : 'off'}</span></p>
                         <p>AI cost this month: <span className="font-semibold">${r.month_cost_usd.toFixed(2)}</span> of ${r.monthly_budget_usd.toFixed(2)}</p>
-                        <p>Answer quality: <span className="font-semibold">{EFFORT_LABEL[r.effort]}</span></p>
+                        <p>Model: <span className="font-semibold">{modelName(r.model)}</span> · {EFFORT_LABEL[r.effort]}</p>
                         <p>Most AI replies per chat in an hour: <span className="font-semibold">{r.max_replies_per_hour}</span></p>
                       </>
                     )}
@@ -223,6 +233,13 @@ export default function WhatsAppApprovalsPage() {
               <label className="block text-sm font-medium text-ink-700 mb-1" htmlFor="wa-budget">Monthly AI budget (USD, paid by KadeHub)</label>
               <input id="wa-budget" type="number" min={0} step="1" value={budget} onChange={e => setBudget(e.target.value)} className={inputCls} />
               <p className="text-xs text-ink-400 mt-1">The AI stops replying when this month&apos;s cost reaches it. The server&apos;s platform limit (WA_MAX_MONTHLY_BUDGET_USD) still applies.</p>
+            </div>
+            <div>
+              <label className="block text-sm font-medium text-ink-700 mb-1" htmlFor="wa-model">AI model</label>
+              <select id="wa-model" value={model} onChange={e => setModel(e.target.value)} className={inputCls}>
+                {MODELS.map(m => <option key={m.id} value={m.id}>{m.label}</option>)}
+              </select>
+              <p className="text-xs text-ink-400 mt-1">USD per million input / output tokens. Haiku costs a small fraction of the others.</p>
             </div>
             <div>
               <label className="block text-sm font-medium text-ink-700 mb-1" htmlFor="wa-effort">Answer quality</label>

@@ -14,7 +14,10 @@ import type { Migration } from './migrations';
 
 const TABLES = ['wa_ai_usage', 'wa_job', 'wa_order_draft', 'wa_message', 'wa_chat', 'wa_account'];
 
-export const WA_DEFAULT_MODEL = 'claude-opus-5-5';
+/** Haiku: fast and cheap enough for a per-business monthly price. A super admin can pick another model per business. */
+export const WA_DEFAULT_MODEL = 'claude-haiku-5-5';
+/** The models a super admin can choose for a business's assistant. */
+export const WA_MODELS = ['claude-haiku-5-5', 'claude-sonnet-5-5', 'claude-opus-5-5'] as const;
 
 type Col = { pg: string; my: string };
 const C = {
@@ -221,6 +224,17 @@ export const WHATSAPP_AGENT_MIGRATIONS: Migration[] = [
       await ds.query(pg ? 'DROP INDEX IF EXISTS wa_account_approval_idx' : 'DROP INDEX wa_account_approval_idx ON wa_account');
       await ds.query(`ALTER TABLE wa_account ${['approval_status', 'approval_note', 'submitted_at', 'reviewed_by', 'reviewed_at', 'budget_cap_usd']
         .map(c => `DROP COLUMN ${c}`).join(', ')}`);
+    },
+  },
+  {
+    /** Assistants run on Claude Haiku by default; ones still on the old default (Opus) move too. */
+    id: '502_whatsapp_haiku_default',
+    up: async ds => {
+      await ds.query(`ALTER TABLE wa_account ALTER COLUMN model SET DEFAULT '${WA_DEFAULT_MODEL}'`);
+      await ds.query(`UPDATE wa_account SET model = '${WA_DEFAULT_MODEL}' WHERE model = 'claude-opus-5-5'`);
+    },
+    down: async ds => {
+      await ds.query(`ALTER TABLE wa_account ALTER COLUMN model SET DEFAULT 'claude-opus-5-5'`);
     },
   },
 ];

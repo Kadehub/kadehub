@@ -26,7 +26,7 @@ super admin (Super Admin -> WhatsApp Approvals):
 - A pending number is reserved: no other business can submit the same Phone number ID.
 - A new token or app secret for the same approved number is checked with Meta and applied at once, without a new review. A different number goes back to `pending`.
 - Each decision is compare-and-swap on the status and the number, so two admins, or an owner changing details mid-review, can't approve stale details. Decisions are written to the super admin Activity Log (`whatsapp.approve`, `whatsapp.reject`, `whatsapp.suspend`, `whatsapp.ai_limits`).
-- The AI limits (monthly budget, answer quality, most AI replies per chat in an hour) are set on approval and changed later with **AI settings**. Only a super admin sets them, because KadeHub pays for Claude; the owner sees the budget and this month's cost but can't change any of them.
+- The AI limits (model, monthly budget, answer quality, most AI replies per chat in an hour) are set on approval and changed later with **AI settings**. Only a super admin sets them, because KadeHub pays for Claude; the owner sees the budget and this month's cost but can't change any of them.
 - Numbers that were connected before approvals existed are moved to `pending` with the AI off by migration `501_whatsapp_approval`.
 - Emails use the existing SMTP settings. Without SMTP the request still appears in the queue, and the sidebar shows a count.
 
@@ -73,6 +73,7 @@ Tools: `search_products`, `get_product`, `send_product_photo`, `cart_add`, `cart
 ### Safety limits
 
 - **Approve mode is the default.** Every AI reply waits in the inbox until someone sends, edits or discards it. The owner can switch to automatic replies.
+- **Model:** Claude Haiku 5.5 by default (cheap enough for a per-business monthly price). A super admin can move a business to Sonnet 5.5 or Opus 5.5. Haiku has no server-side refusal fallback; a refusal hands the chat to a person, like on the other models.
 - **Monthly budget per business** (default $10, set by a super admin, never above `WA_MAX_MONTHLY_BUDGET_USD`). When it's reached, the AI stops and chats are flagged for a person.
 - **Hourly reply cap per chat** (default 20). Past it, the chat is handed to a person.
 - **24-hour window.** WhatsApp only delivers free-form messages within 24 hours of the customer's last message. Sends after that are refused and the reply box is disabled.
@@ -87,7 +88,7 @@ Tools: `search_products`, `get_product`, `send_product_photo`, `cart_add`, `cart
 | `whatsapp` | Admin (owner), cashier | Inbox, replies, approving AI replies, viewing order requests |
 | `orders_create` | Admin, cashier (unchanged) | Approving or rejecting order requests |
 | `whatsapp_settings` | Admin only | Sending the number for approval, AI on/off, reply mode, languages, notes and instructions |
-| Super admin | KadeHub staff | Approving, rejecting and suspending numbers; AI budget, answer quality and reply limits |
+| Super admin | KadeHub staff | Approving, rejecting and suspending numbers; AI model, budget, answer quality and reply limits |
 
 ## Server setup
 

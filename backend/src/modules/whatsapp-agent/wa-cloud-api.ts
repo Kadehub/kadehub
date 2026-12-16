@@ -152,14 +152,25 @@ export class CloudApi {
     }
   }
 
-  /** Checks the number belongs to the WABA, then subscribes the seller's app to its webhooks. */
-  async subscribe(wabaId: string): Promise<{ ok: boolean; error?: string }> {
+  /** Checks the number belongs to the WABA (reads only; nothing is subscribed). */
+  async numberInWaba(wabaId: string): Promise<{ ok: boolean; error?: string }> {
     try {
       const list = await this.call(`${wabaId}/phone_numbers?fields=id`);
       if (!list.ok) return { ok: false, error: list.json?.error?.message ?? `HTTP ${list.status}` };
       if (!(list.json?.data ?? []).some((p: any) => String(p.id) === this.phoneNumberId)) {
         return { ok: false, error: 'This phone number ID does not belong to that WhatsApp Business Account ID.' };
       }
+      return { ok: true };
+    } catch (e: any) {
+      return { ok: false, error: String(e?.message ?? e) };
+    }
+  }
+
+  /** Checks the number belongs to the WABA, then subscribes the seller's app to its webhooks. */
+  async subscribe(wabaId: string): Promise<{ ok: boolean; error?: string }> {
+    const owns = await this.numberInWaba(wabaId);
+    if (!owns.ok) return owns;
+    try {
       const sub = await this.call(`${wabaId}/subscribed_apps`, { method: 'POST' });
       return sub.ok ? { ok: true } : { ok: false, error: sub.json?.error?.message ?? `HTTP ${sub.status}` };
     } catch (e: any) {

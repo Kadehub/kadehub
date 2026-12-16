@@ -3,7 +3,7 @@ import { EaDb } from '../email-agent/ea-db';
 import type { AiGateway } from '../email-agent/ai.service';
 import { CloudApi, Outbound, ParsedChange } from './wa-cloud-api';
 import { decryptWaSecret } from './wa-secrets';
-import { WaAccount, WaChat, WaStore, toMessage } from './wa-store';
+import { WaAccount, WaChat, WaStore, isLive, toMessage } from './wa-store';
 import { WaJob, WaJobs } from './wa-jobs';
 import { runTurn, summarise, TurnMedia, UsageRecord, VISION_MIMES } from './wa-agent';
 import { dynamicContext, stableSystemPrompt } from './wa-prompts';
@@ -37,8 +37,9 @@ export class WaEngine {
     return this.gateway.isConfigured();
   }
 
-  /** A Cloud API client for the seller's own number, or null when it isn't connected. */
+  /** A Cloud API client for the seller's own number, or null unless KadeHub approved it and it is connected. */
   client(account: WaAccount): CloudApi | null {
+    if (!isLive(account)) return null;
     const token = decryptWaSecret(account.access_token_enc);
     if (!account.phone_number_id || !token) return null;
     return new CloudApi(account.phone_number_id, token);
@@ -65,7 +66,7 @@ export class WaEngine {
          WHERE id = ?`,
         [now, now, chat.id],
       );
-      if (account.ai_enabled && chat.handler === 'ai') {
+      if (account.ai_enabled && isLive(account) && chat.handler === 'ai') {
         await this.jobs.enqueue(this.db, account.tenant_id, 'respond', `respond:${chat.id}:${id}`, { chatId: chat.id, messageId: id }, new Date(now.getTime() + DEBOUNCE_MS), 3);
       }
     }
@@ -91,7 +92,7 @@ export class WaEngine {
   async respond(job: WaJob): Promise<'done' | 'deferred'> {
     const tenantId = job.tenant_id;
     const account = await this.store.account(tenantId);
-    if (!account?.ai_enabled || !account.phone_number_id) return 'done';
+    if (!account?.ai_enabled || !isLive(account)) return 'done';
     const chat = await this.store.chat(tenantId, Number(job.payload.chatId));
     if (!chat || chat.handler !== 'ai') return 'done';
 
@@ -267,7 +268,7 @@ export class WaEngine {
     const account = await this.store.account(msg.tenant_id);
     const chat = await this.store.chat(msg.tenant_id, msg.chat_id);
     const client = account && this.client(account);
-    if (!client || !chat) throw new PermanentJobError('WhatsApp is not connected for this business.');
+    if (!client || !chat) throw new PermanentJobError('WhatsApp is not connected or not approved for this business.');
     if (!within24h(chat.last_inbound_at)) {
       throw new PermanentJobError('More than 24 hours since the customer last wrote. WhatsApp allows only approved template messages now.');
     }

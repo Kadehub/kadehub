@@ -16,7 +16,17 @@ export interface WaAccount {
   business_notes: string; ai_instructions: string; languages: string[]; first_language: string;
   delivery_charge: number; model: string; effort: string; monthly_budget_usd: number; max_replies_per_hour: number;
   budget_alerted_month: string | null;
+  approval_status: WaApprovalStatus; approval_note: string | null; submitted_at: Date | null;
+  reviewed_by: number | null; reviewed_at: Date | null; budget_cap_usd: number | null;
 }
+
+/** none → pending (details sent) → approved | rejected; approved → suspended. Only approved is live. */
+export type WaApprovalStatus = 'none' | 'pending' | 'approved' | 'rejected' | 'suspended';
+const APPROVAL: WaApprovalStatus[] = ['none', 'pending', 'approved', 'rejected', 'suspended'];
+
+/** KadeHub approved the number and its token is saved: webhooks are accepted and messages can be sent. */
+export const isLive = (a: Pick<WaAccount, 'approval_status' | 'phone_number_id' | 'access_token_enc'> | null | undefined) =>
+  !!a && a.approval_status === 'approved' && !!a.phone_number_id && !!a.access_token_enc;
 
 export interface WaChat {
   id: number; tenant_id: number; wa_id: string; profile_name: string | null; customer_name: string | null;
@@ -32,7 +42,8 @@ export interface WaMessageRow extends StoredMessage {
 
 const ACCOUNT_COLS = `id, tenant_id, phone_number_id, waba_id, display_phone, verified_name, access_token_enc, app_secret_enc, verify_token,
   connected_at, last_error, ai_enabled, reply_mode, business_notes, ai_instructions, languages, first_language, delivery_charge,
-  model, effort, monthly_budget_usd, max_replies_per_hour, budget_alerted_month`;
+  model, effort, monthly_budget_usd, max_replies_per_hour, budget_alerted_month,
+  approval_status, approval_note, submitted_at, reviewed_by, reviewed_at, budget_cap_usd`;
 
 function toAccount(r: any): WaAccount {
   return {
@@ -45,6 +56,9 @@ function toAccount(r: any): WaAccount {
     delivery_charge: Number(r.delivery_charge ?? 0),
     monthly_budget_usd: Number(r.monthly_budget_usd ?? 0),
     max_replies_per_hour: Number(r.max_replies_per_hour ?? 20),
+    approval_status: APPROVAL.includes(r.approval_status) ? r.approval_status : 'none',
+    reviewed_by: r.reviewed_by == null ? null : Number(r.reviewed_by),
+    budget_cap_usd: r.budget_cap_usd == null ? null : Number(r.budget_cap_usd),
   };
 }
 

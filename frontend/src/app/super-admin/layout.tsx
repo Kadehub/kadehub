@@ -8,7 +8,7 @@ import KadeHubLogo from '../../components/ui/KadeHubLogo';
 import {
   LayoutDashboard, Store, CreditCard, Package,
   LogOut, ChevronRight, ShieldCheck, BarChart2, Settings,
-  Tag, Megaphone, Activity, Banknote, FileText, ClipboardList, DollarSign, Menu, Briefcase, Users, Truck, History, Mail, MapPin,
+  Tag, Megaphone, Activity, Banknote, FileText, ClipboardList, DollarSign, Menu, Briefcase, Users, Truck, History, Mail, MapPin, MessageCircle,
 } from 'lucide-react';
 
 const NAV = [
@@ -25,6 +25,7 @@ const NAV = [
       { href: '/super-admin/shops', label: 'All Shops', icon: Store },
       { href: '/super-admin/users', label: 'People', icon: Users },
       { href: '/super-admin/cod', label: 'COD Directory', icon: Truck },
+      { href: '/super-admin/whatsapp', label: 'WhatsApp Approvals', icon: MessageCircle },
       { href: '/super-admin/couriers', label: 'Couriers', icon: MapPin },
       { href: '/super-admin/payments', label: 'Payment Slips', icon: Banknote },
       { href: '/super-admin/invoices', label: 'Invoices', icon: FileText },
@@ -61,6 +62,7 @@ export default function SuperAdminLayout({ children }: { children: React.ReactNo
   const [pendingSlips, setPendingSlips] = useState(0);
   const [newQuotes, setNewQuotes] = useState(0);
   const [emailsToReview, setEmailsToReview] = useState(0);
+  const [waToReview, setWaToReview] = useState(0);
   const [sidebarOpen, setSidebarOpen] = useState(false);
 
   const isLogin = pathname === '/super-admin/login';
@@ -76,6 +78,9 @@ export default function SuperAdminLayout({ children }: { children: React.ReactNo
       .catch(() => {});
     api.get('/super-admin/email-agent/emails/pending-count')
       .then(r => setEmailsToReview(r.data?.count || 0))
+      .catch(() => {});
+    api.get('/super-admin/whatsapp/pending-count')
+      .then(r => setWaToReview(r.data?.count || 0))
       .catch(() => {});
   }, [hydrated, user, pathname, isLogin]);
   useEffect(() => {
@@ -145,6 +150,12 @@ export default function SuperAdminLayout({ children }: { children: React.ReactNo
                         <span className="min-w-[18px] h-[18px] px-1 rounded-full text-2xs font-bold flex items-center justify-center"
                           style={{ background: active ? 'rgba(255,255,255,0.25)' : '#F59E0B', color: active ? 'white' : '#0a2e25' }}>
                           {newQuotes}
+                        </span>
+                      )}
+                      {href === '/super-admin/whatsapp' && waToReview > 0 && (
+                        <span className="min-w-[18px] h-[18px] px-1 rounded-full text-2xs font-bold flex items-center justify-center"
+                          style={{ background: active ? 'rgba(255,255,255,0.25)' : '#F59E0B', color: active ? 'white' : '#0a2e25' }}>
+                          {waToReview}
                         </span>
                       )}
                       {href === '/super-admin/email-agent' && emailsToReview > 0 && (

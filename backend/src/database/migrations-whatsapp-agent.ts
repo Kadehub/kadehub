@@ -190,4 +190,37 @@ export const WHATSAPP_AGENT_MIGRATIONS: Migration[] = [
     },
     down: async (ds, dialect) => dropEverything(ds, dialect === 'postgres'),
   },
+  {
+    /**
+     * KadeHub approves every business's WhatsApp number before it goes live (KadeHub pays for the AI):
+     *   none → pending (owner sent details, checked with Meta) → approved | rejected; approved → suspended.
+     * Until approved, the webhook ignores the number, nothing is sent and the AI can't be switched on.
+     */
+    id: '501_whatsapp_approval',
+    up: async (ds, dialect) => {
+      const pg = dialect === 'postgres';
+      const col = (name: string, c: Col) => `ADD COLUMN ${name} ${pg ? c.pg : c.my}`;
+      await ds.query(`ALTER TABLE wa_account ${[
+        col('approval_status', same("VARCHAR(12) NOT NULL DEFAULT 'none'")),
+        col('approval_note', same('VARCHAR(500) NULL')),
+        col('submitted_at', C.ts),
+        col('reviewed_by', same('INT NULL')),
+        col('reviewed_at', C.ts),
+        // The monthly AI budget limit KadeHub set for this business; NULL = the platform limit
+        col('budget_cap_usd', same('DECIMAL(10,2) NULL')),
+      ].join(', ')}`);
+      await index(ds, pg, 'wa_account_approval_idx', 'wa_account', 'approval_status, submitted_at');
+      // Numbers connected before approvals existed go to the review queue, AI off
+      await ds.query(
+        `UPDATE wa_account SET approval_status = 'pending', submitted_at = COALESCE(connected_at, updated_at), ai_enabled = ${pg ? 'FALSE' : '0'}
+          WHERE phone_number_id IS NOT NULL AND access_token_enc IS NOT NULL`,
+      );
+    },
+    down: async (ds, dialect) => {
+      const pg = dialect === 'postgres';
+      await ds.query(pg ? 'DROP INDEX IF EXISTS wa_account_approval_idx' : 'DROP INDEX wa_account_approval_idx ON wa_account');
+      await ds.query(`ALTER TABLE wa_account ${['approval_status', 'approval_note', 'submitted_at', 'reviewed_by', 'reviewed_at', 'budget_cap_usd']
+        .map(c => `DROP COLUMN ${c}`).join(', ')}`);
+    },
+  },
 ];

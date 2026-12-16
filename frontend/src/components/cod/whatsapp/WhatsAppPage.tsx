@@ -1,12 +1,13 @@
 'use client';
 
 import { useCallback, useEffect, useState } from 'react';
-import { MessageCircle, ShieldCheck, Bot } from 'lucide-react';
+import { MessageCircle, ShieldCheck, Bot, Clock } from 'lucide-react';
 import { MascotState } from '../../brand/Mascot';
 import { Badge, Button, PageHeader, cn } from '../ui';
 import api from '../../../lib/api';
 import { useT } from '../../../lib/cod/i18n/client';
 import { useCodCan } from '../../../lib/cod/capabilities';
+import { formatDate } from '../../../lib/cod/format';
 import type { WaOverview } from './types';
 import Inbox from './Inbox';
 import OrderRequests from './OrderRequests';
@@ -56,6 +57,22 @@ export default function WhatsAppPage() {
   if (!overview) return <MascotState variant="loading" size="sm" title={t('app.loading')} />;
 
   const showSetup = !overview.connected && tab !== 'settings';
+  const approval = overview.approval;
+  const goSettings = canSettings ? <Button onClick={() => setTab('settings')}>{t('wa.goSettings')}</Button> : undefined;
+  const withNote = (text: string) => (
+    <>
+      {approval.note && <span className="mb-1 block font-medium text-ink-800">{t('wa.approval.note', { note: approval.note })}</span>}
+      {text}
+    </>
+  );
+  // What to show instead of the inbox until KadeHub has approved the number
+  const setup = approval.status === 'pending'
+    ? { title: t('wa.approval.pendingTitle'), body: canSettings ? t('wa.approval.pendingBody', { date: formatDate(approval.submitted_at, t.locale) }) : t('wa.approval.pendingStaff'), action: undefined }
+    : approval.status === 'rejected'
+      ? { title: t('wa.approval.rejectedTitle'), body: withNote(canSettings ? t('wa.approval.rejectedBody') : t('wa.approval.rejectedStaff')), action: goSettings }
+      : approval.status === 'suspended'
+        ? { title: t('wa.approval.suspendedTitle'), body: withNote(t('wa.approval.suspendedBody')), action: undefined }
+        : { title: t('wa.notConnectedTitle'), body: canSettings ? t('wa.notConnectedBody') : t('wa.notConnectedStaff'), action: goSettings };
   const tabs: { id: Tab; label: string; count?: number }[] = [
     { id: 'chats', label: t('wa.tab.chats'), count: overview.counts.attention + overview.counts.pending_replies },
     { id: 'orders', label: t('wa.tab.orders'), count: overview.counts.pending_orders },
@@ -68,7 +85,11 @@ export default function WhatsAppPage() {
       <PageHeader
         title={<span className="inline-flex items-center gap-2"><MessageCircle className="h-5 w-5 text-emerald-600" /> {t('nav.whatsapp')}</span>}
         subtitle={t('wa.subtitle')}
-        actions={overview.connected ? (
+        actions={!overview.connected && approval.status !== 'none' ? (
+          <Badge tone={approval.status === 'pending' ? 'amber' : 'red'}>
+            <Clock className="h-3 w-3" /> {t(`wa.approval.badge.${approval.status === 'approved' ? 'pending' : approval.status}`)}
+          </Badge>
+        ) : overview.connected ? (
           <div className="flex flex-wrap items-center gap-2">
             {overview.display_phone && <Badge>{overview.display_phone}</Badge>}
             <Badge tone={overview.ai_enabled ? 'green' : 'gray'}>
@@ -101,9 +122,7 @@ export default function WhatsAppPage() {
       </div>
 
       {showSetup ? (
-        <MascotState variant="empty" title={t('wa.notConnectedTitle')}
-          description={canSettings ? t('wa.notConnectedBody') : t('wa.notConnectedStaff')}
-          action={canSettings ? <Button onClick={() => setTab('settings')}>{t('wa.goSettings')}</Button> : undefined} />
+        <MascotState variant="empty" title={setup.title} description={setup.body} action={setup.action} />
       ) : tab === 'chats' ? (
         <Inbox openChatId={openChatId} onOpenChat={setOpenChatId} onChanged={loadOverview} onOpenOrders={() => setTab('orders')} />
       ) : tab === 'orders' ? (

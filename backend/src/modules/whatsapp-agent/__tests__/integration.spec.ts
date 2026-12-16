@@ -4,7 +4,8 @@ import { DataSource } from 'typeorm';
 import { WHATSAPP_AGENT_MIGRATIONS } from '../../../database/migrations-whatsapp-agent';
 import { EaDb } from '../../email-agent/ea-db';
 import type { AiGateway } from '../../email-agent/ai.service';
-import { WaStore } from '../wa-store';
+import { WaStore, isLive } from '../wa-store';
+import { WaApprovalService } from '../wa-approval.service';
 import { WaJobs } from '../wa-jobs';
 import { WaEngine } from '../wa-engine.service';
 import { WaWorker } from '../wa-worker.service';
@@ -28,6 +29,8 @@ const TARGETS = [
 
 const TENANT = 7;
 const OTHER_TENANT = 8;
+const NEW_TENANT = 9; // goes through KadeHub's approval in the last tests
+const SUPER_ADMIN = { sub: 900, tenant_id: 1 };
 const APP_SECRET = 'seller-app-secret';
 process.env.WA_SECRET_KEY = 'k'.repeat(40);
 
@@ -55,20 +58,26 @@ const sent: Array<{ to: string; msg: any }> = [];
   let admin: WaAdminService;
   let orders: WaOrdersService;
   let webhook: WaWebhookController;
+  let approvals: WaApprovalService;
   const gateway = new FakeGateway();
   let createdOrders = 0;
 
   beforeAll(async () => {
     if (!new URL(url).pathname.toLowerCase().includes('test')) throw new Error('Refusing to run: the database name must contain "test"');
+    sent.length = 0; // shared across the databases this suite runs on
     ds = new DataSource({ type: type as any, url, synchronize: false } as any);
     await ds.initialize();
     const pg = type === 'postgres';
-    for (const t of ['cod_order', 'cod_item', 'cod_business']) await ds.query(`DROP TABLE IF EXISTS ${t}`);
+    const userT = pg ? '"user"' : '`user`';
+    for (const t of ['cod_order', 'cod_item', 'cod_business', 'tenant', userT]) await ds.query(`DROP TABLE IF EXISTS ${t}`);
     const id = pg ? 'SERIAL PRIMARY KEY' : 'INT NOT NULL AUTO_INCREMENT PRIMARY KEY';
     await ds.query(`CREATE TABLE cod_business (id ${id}, tenant_id INT NOT NULL, name VARCHAR(100) NOT NULL DEFAULT '', business_type VARCHAR(30) NOT NULL DEFAULT 'general', city VARCHAR(100) NOT NULL DEFAULT '', tagline VARCHAR(100) NOT NULL DEFAULT '', phone VARCHAR(40) NOT NULL DEFAULT '')`);
     await ds.query(`CREATE TABLE cod_item (id ${id}, tenant_id INT NOT NULL, name VARCHAR(255) NOT NULL, sku VARCHAR(100) NOT NULL, category VARCHAR(100) NOT NULL DEFAULT 'Uncategorized', selling_price DECIMAL(14,2) NOT NULL DEFAULT 0, stock_quantity INT NOT NULL DEFAULT 0, image_url VARCHAR(500) NULL, buying_price DECIMAL(14,2) NOT NULL DEFAULT 0)`);
     await ds.query(`CREATE TABLE cod_order (id ${id}, tenant_id INT NOT NULL, invoice_number VARCHAR(40) NOT NULL, status VARCHAR(20) NOT NULL DEFAULT 'pending', total_amount DECIMAL(14,2) NOT NULL DEFAULT 0, customer_phone VARCHAR(40) NOT NULL DEFAULT '', tracking_number VARCHAR(100) NULL, notes TEXT NULL, created_at ${pg ? 'TIMESTAMPTZ' : 'DATETIME(3)'} NOT NULL DEFAULT CURRENT_TIMESTAMP${pg ? '' : '(3)'})`);
-    await WHATSAPP_AGENT_MIGRATIONS[0].up(ds, type);
+    // Just the columns the approval queue reads
+    await ds.query(`CREATE TABLE tenant (id ${id}, name VARCHAR(255) NOT NULL)`);
+    await ds.query(`CREATE TABLE ${userT} (id ${id}, tenant_id INT NOT NULL, name VARCHAR(255) NOT NULL, email VARCHAR(255) NOT NULL, role VARCHAR(20) NOT NULL, disabled_at ${pg ? 'TIMESTAMPTZ' : 'DATETIME(3)'} NULL)`);
+    for (const m of WHATSAPP_AGENT_MIGRATIONS) await m.up(ds, type);
 
     db = new EaDb(ds);
     store = new WaStore(db);
@@ -76,7 +85,7 @@ const sent: Array<{ to: string; msg: any }> = [];
     engine = new WaEngine(db, store, jobs, gateway);
     // Every Cloud API call is faked
     engine.client = (account: any) => {
-      if (!account.phone_number_id) return null;
+      if (!isLive(account)) return null;
       return {
         send: async (to: string, msg: any) => { sent.push({ to, msg }); return { ok: true, id: `wamid.out.${sent.length}` }; },
         markRead: async () => undefined,
@@ -99,6 +108,7 @@ const sent: Array<{ to: string; msg: any }> = [];
     };
     orders = new WaOrdersService(db, store, jobs, fakeCod as any);
     webhook = new WaWebhookController(store, engine);
+    approvals = new WaApprovalService(db, store);
 
     await db.insert('cod_business', { tenant_id: TENANT, name: 'Pen Shop', city: 'Panadura' });
     await db.insert('cod_item', { tenant_id: TENANT, name: 'Heat erasable pen black', sku: 'PEN-BLK', category: 'Pens', selling_price: 70, stock_quantity: 500, buying_price: 20 });
@@ -106,8 +116,11 @@ const sent: Array<{ to: string; msg: any }> = [];
     await store.ensureAccount(TENANT);
     await store.updateAccount(TENANT, {
       phone_number_id: '111', waba_id: '222', access_token_enc: encryptWaSecret('token'), app_secret_enc: encryptWaSecret(APP_SECRET),
-      ai_enabled: true, reply_mode: 'auto', delivery_charge: 350,
+      ai_enabled: true, reply_mode: 'auto', delivery_charge: 350, approval_status: 'approved',
     });
+    await db.insert('tenant', { name: 'New Shop Pvt' });
+    await db.insert('cod_business', { tenant_id: NEW_TENANT, name: 'New Shop' });
+    await db.insert(userT, { tenant_id: NEW_TENANT, name: 'Owner', email: 'owner@example.test', role: 'ADMIN' });
   }, 60_000);
 
   afterAll(async () => {
@@ -264,5 +277,108 @@ const sent: Array<{ to: string; msg: any }> = [];
     const [m] = await db.rows('SELECT status, error FROM wa_message WHERE id = ?', [id]);
     expect(m.status).toBe('failed');
     expect(m.error).toMatch(/24 hours/);
+  });
+
+  // ───────────── KadeHub approval of a business's number ─────────────
+
+  /** The business's own Meta app, faked: records what was checked and subscribed. */
+  const meta = { infoCalls: 0, ownsCalls: 0, subscribeCalls: 0, fail: '' };
+  const fakeApi = (_id: string, _token: string) => ({
+    phoneInfo: async () => { meta.infoCalls++; return meta.fail ? { ok: false, error: meta.fail } : { ok: true, display_phone: '+94 77 000 0009', verified_name: 'New Shop' }; },
+    numberInWaba: async () => { meta.ownsCalls++; return { ok: true }; },
+    subscribe: async () => { meta.subscribeCalls++; return { ok: true }; },
+  }) as unknown as CloudApi;
+  const connectNew = (phone = '333', token = 'new-token') =>
+    admin.connect(NEW_TENANT, { phone_number_id: phone, waba_id: '444', access_token: token, app_secret: 'new-secret' }, fakeApi);
+  const postNew = (phone: string, id: string) => {
+    const body = { ...payload(id, 'hello'), entry: [{ changes: [{ field: 'messages', value: { ...payload(id, 'hello').entry[0].changes[0].value, metadata: { phone_number_id: phone } } }] }] };
+    return post(body, 'new-secret');
+  };
+  const newMessages = async () => (await db.rows('SELECT COUNT(*) AS n FROM wa_message WHERE tenant_id = ?', [NEW_TENANT]))[0].n;
+
+  it('an owner\'s details are checked with Meta and wait for approval: nothing is subscribed, received or sent', async () => {
+    approvals.api = fakeApi;
+    const s1 = await connectNew();
+    expect(s1.connection.approval.status).toBe('pending');
+    expect(s1.connection.connected).toBe(false);
+    expect(meta.ownsCalls).toBe(1);
+    expect(meta.subscribeCalls).toBe(0);
+    expect(JSON.stringify(s1)).not.toMatch(/new-token|new-secret/);
+    await expect(admin.saveSettings(NEW_TENANT, { ai_enabled: true })).rejects.toThrow(/approved/);
+    expect((await postNew('333', 'wamid.new.1')).accepted).toBe(0);
+    expect(Number(await newMessages())).toBe(0);
+    // The number is reserved while it waits: another business can't take it
+    await expect(admin.connect(OTHER_TENANT, { phone_number_id: '333', waba_id: '444', access_token: 't', app_secret: 's' }, fakeApi)).rejects.toThrow(/another KadeHub account/);
+    expect((await approvals.pendingCount()).count).toBe(1);
+    const [row] = await approvals.list('pending');
+    expect(row).toMatchObject({ tenant_id: NEW_TENANT, business_name: 'New Shop', owner_email: 'owner@example.test', status: 'pending', display_phone: '+94 77 000 0009' });
+  });
+
+  it('a rejected request shows the reason to the owner, who can fix it and send it again', async () => {
+    await expect(approvals.reject(SUPER_ADMIN, NEW_TENANT, '  ')).rejects.toThrow(/reason/);
+    await approvals.reject(SUPER_ADMIN, NEW_TENANT, 'Business name does not match the Meta verified name.');
+    const s1 = await admin.settings(NEW_TENANT);
+    expect(s1.connection.approval).toMatchObject({ status: 'rejected', note: 'Business name does not match the Meta verified name.' });
+    await expect(approvals.approve(SUPER_ADMIN, NEW_TENANT, 20)).rejects.toThrow(/rejected/);
+    const s2 = await connectNew();
+    expect(s2.connection.approval).toMatchObject({ status: 'pending', note: null });
+  });
+
+  it('approving re-checks with Meta, subscribes the app, sets the budget limit and makes the number live', async () => {
+    meta.fail = 'Invalid OAuth access token';
+    await expect(approvals.approve(SUPER_ADMIN, NEW_TENANT, 25)).rejects.toThrow(/Invalid OAuth/);
+    expect((await admin.settings(NEW_TENANT)).connection.approval.status).toBe('pending');
+    meta.fail = '';
+    const subs = meta.subscribeCalls;
+    await approvals.approve(SUPER_ADMIN, NEW_TENANT, 25);
+    expect(meta.subscribeCalls).toBe(subs + 1);
+    await expect(approvals.approve(SUPER_ADMIN, NEW_TENANT, 25)).rejects.toThrow(/approved/);
+    const s1 = await admin.settings(NEW_TENANT);
+    expect(s1.connection).toMatchObject({ connected: true, approval: { status: 'approved' } });
+    expect(s1.ai.ai_enabled).toBe(false); // the owner switches the AI on
+    expect(s1.ai.max_monthly_budget_usd).toBe(25);
+    expect((await admin.saveSettings(NEW_TENANT, { monthly_budget_usd: 500, ai_enabled: true })).ai).toMatchObject({ monthly_budget_usd: 25, ai_enabled: true });
+    expect((await postNew('333', 'wamid.new.2')).accepted).toBe(1);
+    expect(Number(await newMessages())).toBe(1);
+    expect((await approvals.pendingCount()).count).toBe(0);
+  });
+
+  it('a new token for the approved number applies at once; a different number goes back for review', async () => {
+    const subs = meta.subscribeCalls;
+    const same = await connectNew('333', 'rotated-token');
+    expect(same.connection.approval.status).toBe('approved');
+    expect(same.ai.ai_enabled).toBe(true);
+    expect(meta.subscribeCalls).toBe(subs + 1);
+    const moved = await connectNew('555');
+    expect(moved.connection.approval.status).toBe('pending');
+    expect(moved.ai.ai_enabled).toBe(false);
+    expect((await postNew('555', 'wamid.new.3')).accepted).toBe(0);
+    await approvals.approve(SUPER_ADMIN, NEW_TENANT, 25);
+  });
+
+  it('suspending stops receiving and sending, and the owner can\'t undo it by sending details again', async () => {
+    await admin.saveSettings(NEW_TENANT, { ai_enabled: true });
+    await approvals.suspend(SUPER_ADMIN, NEW_TENANT, 'Spam complaints from customers.');
+    const s1 = await admin.settings(NEW_TENANT);
+    expect(s1.connection).toMatchObject({ connected: false, approval: { status: 'suspended', note: 'Spam complaints from customers.' } });
+    expect(s1.ai.ai_enabled).toBe(false);
+    expect((await postNew('555', 'wamid.new.4')).accepted).toBe(0);
+    await expect(connectNew('555')).rejects.toThrow(/paused/);
+    const [chat] = await db.rows('SELECT id FROM wa_chat WHERE tenant_id = ?', [NEW_TENANT]);
+    await expect(admin.staffReply({ sub: 5, tenant_id: NEW_TENANT }, Number(chat.id), 'hi')).rejects.toThrow(/paused/);
+    // A send queued before the suspension fails instead of going out
+    await db.exec('UPDATE wa_chat SET last_inbound_at = ? WHERE id = ?', [new Date(), chat.id]);
+    const id = await store.insertMessage({ tenant_id: NEW_TENANT, chat_id: Number(chat.id), direction: 'out', author: 'staff', body: 'queued earlier', status: 'queued' });
+    await jobs.enqueue(db, NEW_TENANT, 'send', `send:${id}`, { messageId: id });
+    const before = sent.length;
+    await drain();
+    expect(sent.length).toBe(before);
+    const [m] = await db.rows('SELECT status, error FROM wa_message WHERE id = ?', [id]);
+    expect(m.status).toBe('failed');
+    expect(m.error).toMatch(/not approved/);
+    // Approving again resumes it
+    await approvals.approve(SUPER_ADMIN, NEW_TENANT, 10);
+    expect((await admin.settings(NEW_TENANT)).connection.approval.status).toBe('approved');
+    expect((await approvals.list('approved')).map(r => r.tenant_id)).toContain(NEW_TENANT);
   });
 });

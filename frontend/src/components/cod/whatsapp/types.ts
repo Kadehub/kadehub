@@ -1,7 +1,13 @@
 /** Shapes returned by /api/cod/whatsapp/* (backend/src/modules/whatsapp-agent). */
 
+/** KadeHub approves every number before it goes live: none → pending → approved | rejected; approved → suspended. */
+export type WaApprovalStatus = 'none' | 'pending' | 'approved' | 'rejected' | 'suspended';
+export interface WaApproval { status: WaApprovalStatus; note: string | null; submitted_at: string | null; reviewed_at: string | null }
+
 export interface WaOverview {
+  /** Approved by KadeHub and connected: messages are received and sent. */
   connected: boolean;
+  approval: WaApproval;
   display_phone: string | null;
   verified_name: string | null;
   last_error: string | null;
@@ -78,10 +84,12 @@ export interface WaOrderRequest {
 export interface WaSettingsView {
   connection: {
     connected: boolean;
+    approval: WaApproval;
     phone_number_id: string | null;
     waba_id: string | null;
     display_phone: string | null;
     verified_name: string | null;
+    has_token: boolean;
     has_app_secret: boolean;
     connected_at: string | null;
     last_error: string | null;

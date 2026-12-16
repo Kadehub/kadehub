@@ -1,11 +1,15 @@
-import { BadRequestException, ConflictException, Injectable, NotFoundException } from '@nestjs/common';
+import { BadRequestException, ConflictException, ForbiddenException, Injectable, NotFoundException, Optional } from '@nestjs/common';
 import { EaDb } from '../email-agent/ea-db';
 import { CloudApi } from './wa-cloud-api';
 import { decryptWaSecret, encryptWaSecret, WaSecretMissing } from './wa-secrets';
-import { WaStore, bool } from './wa-store';
+import { WaAccount, WaStore, bool, isLive } from './wa-store';
 import { WaJobs } from './wa-jobs';
 import { WaEngine } from './wa-engine.service';
 import { colomboMonth, within24h } from './wa-pure';
+import { MAX_MONTHLY_BUDGET_USD, budgetCapFor } from './wa-limits';
+import { WaNotifier } from './wa-approval.service';
+
+export { MAX_MONTHLY_BUDGET_USD };
 
 type Actor = { sub: number; tenant_id: number; role?: string };
 
@@ -30,12 +34,25 @@ export function webhookUrl() {
   return `${base}${base.endsWith('/api') ? '' : '/api'}/whatsapp/webhook`;
 }
 
-/** Upper limit the seller can set; KadeHub pays for Claude, so this protects the platform too. */
-export const MAX_MONTHLY_BUDGET_USD = Number(process.env.WA_MAX_MONTHLY_BUDGET_USD || 100);
 
 @Injectable()
 export class WaAdminService {
-  constructor(private db: EaDb, private store: WaStore, private jobs: WaJobs, private engine: WaEngine) {}
+  constructor(private db: EaDb, private store: WaStore, private jobs: WaJobs, private engine: WaEngine, @Optional() private notifier?: WaNotifier) {}
+
+  /** Messages can only go out once KadeHub approved the number (and while it isn't suspended). */
+  private async requireLive(tenantId: number) {
+    const a = await this.store.account(tenantId);
+    if (!isLive(a)) {
+      throw new BadRequestException(a?.approval_status === 'suspended'
+        ? 'KadeHub has paused WhatsApp for this business, so nothing can be sent.'
+        : 'Your WhatsApp number isn\'t approved by KadeHub yet, so nothing can be sent.');
+    }
+    return a!;
+  }
+
+  private approvalView(a: WaAccount) {
+    return { status: a.approval_status, note: a.approval_note, submitted_at: a.submitted_at, reviewed_at: a.reviewed_at };
+  }
 
   // ───────────── overview and settings ─────────────
 
@@ -50,7 +67,8 @@ export class WaAdminService {
       [tenantId, tenantId, tenantId, tenantId],
     );
     return {
-      connected: !!(a.phone_number_id && a.access_token_enc),
+      connected: isLive(a),
+      approval: this.approvalView(a),
       display_phone: a.display_phone, verified_name: a.verified_name, last_error: a.last_error,
       ai_enabled: a.ai_enabled, reply_mode: a.reply_mode,
       ai_available: this.engine.aiConfigured(),
@@ -70,15 +88,16 @@ export class WaAdminService {
     );
     return {
       connection: {
-        connected: !!(a.phone_number_id && a.access_token_enc),
+        connected: isLive(a),
+        approval: this.approvalView(a),
         phone_number_id: a.phone_number_id, waba_id: a.waba_id, display_phone: a.display_phone, verified_name: a.verified_name,
-        has_app_secret: !!a.app_secret_enc, connected_at: a.connected_at, last_error: a.last_error,
+        has_token: !!a.access_token_enc, has_app_secret: !!a.app_secret_enc, connected_at: a.connected_at, last_error: a.last_error,
         webhook_url: webhookUrl(), verify_token: a.verify_token,
       },
       ai: {
         ai_enabled: a.ai_enabled, reply_mode: a.reply_mode, business_notes: a.business_notes, ai_instructions: a.ai_instructions,
         languages: a.languages, first_language: a.first_language, delivery_charge: a.delivery_charge, effort: a.effort,
-        monthly_budget_usd: a.monthly_budget_usd, max_replies_per_hour: a.max_replies_per_hour, max_monthly_budget_usd: MAX_MONTHLY_BUDGET_USD,
+        monthly_budget_usd: a.monthly_budget_usd, max_replies_per_hour: a.max_replies_per_hour, max_monthly_budget_usd: budgetCapFor(a),
       },
       usage: { month: colomboMonth(), cost_usd: Number(spend.toFixed(2)), ai_replies_sent: Number(replies?.n ?? 0) },
       ai_available: this.engine.aiConfigured(),
@@ -89,7 +108,9 @@ export class WaAdminService {
     const a = await this.store.ensureAccount(tenantId);
     const patch: Record<string, unknown> = {};
     if (input.ai_enabled !== undefined) {
-      if (input.ai_enabled && !(a.phone_number_id && a.access_token_enc)) throw new BadRequestException('Connect your WhatsApp number first.');
+      if (input.ai_enabled && !isLive(a)) {
+        throw new BadRequestException(a.phone_number_id ? 'KadeHub hasn\'t approved your WhatsApp number yet.' : 'Connect your WhatsApp number first.');
+      }
       patch.ai_enabled = input.ai_enabled;
     }
     if (input.reply_mode) patch.reply_mode = input.reply_mode;
@@ -103,30 +124,36 @@ export class WaAdminService {
     if (input.first_language && ['si', 'en', 'ta'].includes(input.first_language)) patch.first_language = input.first_language;
     if (input.delivery_charge !== undefined) patch.delivery_charge = Math.max(0, Math.round(input.delivery_charge * 100) / 100);
     if (input.effort && ['low', 'medium', 'high'].includes(input.effort)) patch.effort = input.effort;
-    if (input.monthly_budget_usd !== undefined) patch.monthly_budget_usd = Math.min(MAX_MONTHLY_BUDGET_USD, Math.max(0, input.monthly_budget_usd));
+    if (input.monthly_budget_usd !== undefined) patch.monthly_budget_usd = Math.min(budgetCapFor(a), Math.max(0, input.monthly_budget_usd));
     if (input.max_replies_per_hour !== undefined) patch.max_replies_per_hour = Math.min(200, Math.max(1, Math.trunc(input.max_replies_per_hour)));
     await this.store.updateAccount(tenantId, patch);
     return this.settings(tenantId);
   }
 
   /**
-   * Saves the seller's own Meta app details: checks the token can see the number, the number belongs to the
-   * WABA, and subscribes the app to the number's webhooks. Secrets are stored encrypted and never sent back.
+   * The owner sends their own Meta app details. They are checked with Meta (the token sees the number, the number is in
+   * the WABA) and stored encrypted, then wait for KadeHub's approval: nothing is subscribed, received or sent before
+   * that. A new token or app secret for an already approved number is checked and applied at once, without a new review.
    */
   async connect(tenantId: number, input: WaConnectInput, api: (id: string, token: string) => CloudApi = (id, t) => new CloudApi(id, t)) {
     const a = await this.store.ensureAccount(tenantId);
+    if (a.approval_status === 'suspended') throw new ForbiddenException('KadeHub has paused WhatsApp for this business. Contact KadeHub support.');
     const phoneId = input.phone_number_id.trim();
+    const wabaId = input.waba_id.trim();
+    if (phoneId === wabaId) throw new BadRequestException('The Phone number ID and the WhatsApp Business Account ID are two different numbers. Check both.');
     const other = await this.store.accountByPhoneNumberId(phoneId);
     if (other && other.tenant_id !== tenantId) throw new ConflictException('This WhatsApp number is already connected to another KadeHub account.');
-    const token = input.access_token.trim() || decryptWaSecret(a.access_token_enc) || '';
+    const token = input.access_token.replace(/\s+/g, '') || decryptWaSecret(a.access_token_enc) || '';
     const secret = input.app_secret.trim() || decryptWaSecret(a.app_secret_enc) || '';
     if (!token || !secret) throw new BadRequestException('The access token and the app secret are both needed.');
 
     const client = api(phoneId, token);
     const info = await client.phoneInfo();
     if (!info.ok) throw new BadRequestException(`Meta did not accept these details: ${info.error}`);
-    const sub = await client.subscribe(input.waba_id.trim());
-    if (!sub.ok) throw new BadRequestException(`Could not subscribe to the number's messages: ${sub.error}`);
+    // Same approved number with new credentials: re-subscribe now. Anything else: check only, and wait for review.
+    const sameApproved = isLive(a) && a.phone_number_id === phoneId && a.waba_id === wabaId;
+    const check = sameApproved ? await client.subscribe(wabaId) : await client.numberInWaba(wabaId);
+    if (!check.ok) throw new BadRequestException(`Meta did not accept these details: ${check.error}`);
 
     let tokenEnc: string;
     let secretEnc: string;
@@ -137,10 +164,21 @@ export class WaAdminService {
       if (e instanceof WaSecretMissing) throw new BadRequestException('WhatsApp can\'t be connected yet: the server has no encryption key. Ask KadeHub support.');
       throw e;
     }
-    await this.store.updateAccount(tenantId, {
-      phone_number_id: phoneId, waba_id: input.waba_id.trim(), access_token_enc: tokenEnc, app_secret_enc: secretEnc,
-      display_phone: info.display_phone ?? null, verified_name: info.verified_name ?? null, connected_at: new Date(), last_error: null,
-    });
+    const now = new Date();
+    const patch: Record<string, unknown> = {
+      phone_number_id: phoneId, waba_id: wabaId, access_token_enc: tokenEnc, app_secret_enc: secretEnc,
+      display_phone: info.display_phone ?? null, verified_name: info.verified_name ?? null, last_error: null,
+    };
+    if (sameApproved) {
+      patch.connected_at = now;
+    } else {
+      Object.assign(patch, {
+        approval_status: 'pending', approval_note: null, submitted_at: now, reviewed_by: null, reviewed_at: null,
+        connected_at: null, ai_enabled: false,
+      });
+    }
+    await this.store.updateAccount(tenantId, patch);
+    if (!sameApproved && a.approval_status !== 'pending') void this.notifier?.submitted(tenantId, info.display_phone ?? null, info.verified_name ?? null);
     return this.settings(tenantId);
   }
 
@@ -148,7 +186,8 @@ export class WaAdminService {
     await this.store.ensureAccount(tenantId);
     await this.store.updateAccount(tenantId, {
       phone_number_id: null, waba_id: null, access_token_enc: null, app_secret_enc: null, display_phone: null, verified_name: null,
-      connected_at: null, ai_enabled: false,
+      connected_at: null, ai_enabled: false, last_error: null,
+      approval_status: 'none', approval_note: null, submitted_at: null, reviewed_by: null, reviewed_at: null,
     });
     return this.settings(tenantId);
   }
@@ -176,11 +215,12 @@ export class WaAdminService {
         ORDER BY c.last_message_at DESC LIMIT 200`,
       params,
     );
+    const live = isLive(await this.store.account(tenantId));
     return rows.map((r: any) => ({
       id: Number(r.id), wa_id: r.wa_id, name: r.customer_name || r.profile_name || null, handler: r.handler,
       last_message_at: r.last_message_at, preview: r.last_message_preview, unread: Number(r.unread_count),
       needs_attention: bool(r.needs_attention), attention_reason: r.attention_reason, pending_replies: Number(r.pending_replies),
-      can_reply: within24h(r.last_inbound_at),
+      can_reply: live && within24h(r.last_inbound_at),
     }));
   }
 
@@ -190,10 +230,11 @@ export class WaAdminService {
     const messages = await this.store.recentMessages(chat.id, 150);
     if (chat.unread_count) await this.store.updateChat(chat.id, { unread_count: 0 });
     const draft = await this.store.openDraft(chat.id);
+    const live = isLive(await this.store.account(tenantId));
     return {
       id: chat.id, wa_id: chat.wa_id, name: chat.customer_name || chat.profile_name || null, profile_name: chat.profile_name,
       handler: chat.handler, needs_attention: chat.needs_attention, attention_reason: chat.attention_reason,
-      cart: chat.cart, delivery: chat.delivery, memory: chat.memory, can_reply: within24h(chat.last_inbound_at),
+      cart: chat.cart, delivery: chat.delivery, memory: chat.memory, can_reply: live && within24h(chat.last_inbound_at),
       open_order_request: draft,
       messages: messages.map(m => ({
         id: m.id, direction: m.direction, author: m.author, kind: m.kind, body: m.body, media_url: m.media_url,
@@ -206,6 +247,7 @@ export class WaAdminService {
   async staffReply(actor: Actor, chatId: number, body: string) {
     const chat = await this.store.chat(actor.tenant_id, chatId);
     if (!chat) throw new NotFoundException('Chat not found');
+    await this.requireLive(actor.tenant_id);
     if (!within24h(chat.last_inbound_at)) throw new BadRequestException('The customer last wrote more than 24 hours ago, so WhatsApp won\'t deliver a normal message. Wait for them to write again.');
     const id = await this.store.insertMessage({
       tenant_id: actor.tenant_id, chat_id: chatId, direction: 'out', author: 'staff', body: body.trim().slice(0, 4096), status: 'queued', sent_by_user_id: actor.sub,
@@ -241,6 +283,7 @@ export class WaAdminService {
   async approveReply(actor: Actor, messageId: number, body?: string) {
     const msg = await this.store.message(actor.tenant_id, messageId);
     if (!msg) throw new NotFoundException('Message not found');
+    await this.requireLive(actor.tenant_id);
     const chat = await this.store.chat(actor.tenant_id, msg.chat_id);
     if (!chat || !within24h(chat.last_inbound_at)) throw new BadRequestException('More than 24 hours since the customer wrote; WhatsApp won\'t deliver this now.');
     const text = body?.trim();
@@ -264,6 +307,7 @@ export class WaAdminService {
   async retrySend(tenantId: number, messageId: number) {
     const msg = await this.store.message(tenantId, messageId);
     if (!msg || msg.status !== 'failed' || msg.direction !== 'out') throw new ConflictException('Only a failed message can be sent again.');
+    await this.requireLive(tenantId);
     await this.db.exec(`UPDATE wa_message SET status = 'queued', error = NULL WHERE id = ? AND status = 'failed'`, [messageId]);
     await this.jobs.enqueue(this.db, tenantId, 'send', `send:${messageId}:retry:${Date.now()}`, { messageId });
     return { ok: true };

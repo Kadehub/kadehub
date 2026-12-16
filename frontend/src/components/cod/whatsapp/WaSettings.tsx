@@ -2,12 +2,13 @@
 
 import { useCallback, useEffect, useState } from 'react';
 import toast from 'react-hot-toast';
-import { CheckCircle2, Copy, Link2Off, PlugZap } from 'lucide-react';
+import { CheckCircle2, Clock, Copy, Link2Off, PauseCircle, PlugZap, XCircle } from 'lucide-react';
 import { MascotState } from '../../brand/Mascot';
 import { Button, Card, Dialog, Field, NativeSelect, TextArea, TextInput, Toggle } from '../ui';
 import api from '../../../lib/api';
 import { useT } from '../../../lib/cod/i18n/client';
 import { apiError } from '../../../lib/cod/session';
+import { formatDate } from '../../../lib/cod/format';
 import type { WaSettingsView } from './types';
 
 type Ai = WaSettingsView['ai'];
@@ -61,6 +62,8 @@ export default function WaSettings({ onChanged }: { onChanged: () => void }) {
   if (!view || !ai) return <MascotState variant="loading" size="sm" title={t('app.loading')} />;
 
   const c = view.connection;
+  const ap = c.approval;
+  const locked = ap.status === 'suspended';
   const set = <K extends keyof Ai>(k: K, v: Ai[K]) => setAi({ ...ai, [k]: v });
 
   const connect = async (e: React.FormEvent) => {
@@ -69,7 +72,7 @@ export default function WaSettings({ onChanged }: { onChanged: () => void }) {
     try {
       const { data } = await api.post<WaSettingsView>('/cod/whatsapp/connect', conn);
       apply(data);
-      toast.success(t('wa.set.connectedOk'));
+      toast.success(data.connection.approval.status === 'pending' ? t('wa.set.sentForApproval') : t('wa.set.connectedOk'));
       onChanged();
     } catch (err) {
       toast.error(apiError(err, t));
@@ -119,10 +122,27 @@ export default function WaSettings({ onChanged }: { onChanged: () => void }) {
       <Card title={t('wa.set.connection')}
         action={c.connected
           ? <span className="inline-flex items-center gap-1 text-sm font-semibold text-emerald-700"><CheckCircle2 className="h-4 w-4" />{t('wa.set.connectedAs', { phone: c.display_phone || c.phone_number_id || '' })}</span>
+          : ap.status === 'pending' ? <span className="inline-flex items-center gap-1 text-sm font-semibold text-amber-700"><Clock className="h-4 w-4" />{t('wa.approval.badge.pending')}</span>
+          : ap.status === 'rejected' ? <span className="inline-flex items-center gap-1 text-sm font-semibold text-red-700"><XCircle className="h-4 w-4" />{t('wa.approval.badge.rejected')}</span>
+          : ap.status === 'suspended' ? <span className="inline-flex items-center gap-1 text-sm font-semibold text-ink-700"><PauseCircle className="h-4 w-4" />{t('wa.approval.badge.suspended')}</span>
           : <span className="text-sm text-ink-500">{t('wa.set.notConnected')}</span>}>
         <form onSubmit={connect} className="space-y-4">
+          {ap.status === 'pending' && (
+            <div role="status" className="rounded-lg bg-amber-50 px-3 py-2 text-sm text-amber-900">
+              <p className="font-semibold">{t('wa.approval.pendingTitle')}</p>
+              <p>{t('wa.approval.pendingBody', { date: formatDate(ap.submitted_at, t.locale) })}</p>
+            </div>
+          )}
+          {(ap.status === 'rejected' || ap.status === 'suspended') && (
+            <div role="alert" className="rounded-lg bg-red-50 px-3 py-2 text-sm text-red-900">
+              <p className="font-semibold">{ap.status === 'rejected' ? t('wa.approval.rejectedTitle') : t('wa.approval.suspendedTitle')}</p>
+              {ap.note && <p>{t('wa.approval.note', { note: ap.note })}</p>}
+              <p>{ap.status === 'rejected' ? t('wa.approval.rejectedBody') : t('wa.approval.suspendedBody')}</p>
+            </div>
+          )}
           {c.last_error && <p className="rounded-lg bg-red-50 px-3 py-2 text-sm text-red-800">{c.last_error}</p>}
           <p className="text-sm text-ink-600">{t('wa.set.howTo')}</p>
+          {!c.connected && <p className="text-sm text-ink-600">{t('wa.set.approvalHint')}</p>}
           <CopyField id="wa-callback" label={t('wa.set.callbackUrl')} value={c.webhook_url} />
           <CopyField id="wa-verify" label={t('wa.set.verifyToken')} value={c.verify_token} />
           <div className="grid gap-4 sm:grid-cols-2">
@@ -135,8 +155,8 @@ export default function WaSettings({ onChanged }: { onChanged: () => void }) {
                 onChange={e => setConn({ ...conn, waba_id: e.target.value.trim() })} />
             </Field>
           </div>
-          <Field label={t('wa.set.accessToken')} htmlFor="wa-token" hint={c.connected ? t('wa.set.keepSaved') : undefined}>
-            <TextInput id="wa-token" type="password" autoComplete="off" required={!c.connected} value={conn.access_token}
+          <Field label={t('wa.set.accessToken')} htmlFor="wa-token" hint={c.has_token ? t('wa.set.keepSaved') : undefined}>
+            <TextInput id="wa-token" type="password" autoComplete="off" required={!c.has_token} value={conn.access_token}
               onChange={e => setConn({ ...conn, access_token: e.target.value })} />
           </Field>
           <Field label={t('wa.set.appSecret')} htmlFor="wa-secret" hint={c.has_app_secret ? t('wa.set.keepSaved') : undefined}>
@@ -144,11 +164,14 @@ export default function WaSettings({ onChanged }: { onChanged: () => void }) {
               onChange={e => setConn({ ...conn, app_secret: e.target.value })} />
           </Field>
           <div className="flex flex-wrap justify-between gap-2">
-            {c.connected
+            {c.phone_number_id
               ? <Button type="button" variant="ghost" onClick={() => setConfirmDisconnect(true)}><Link2Off /> {t('wa.set.disconnect')}</Button>
               : <span />}
-            <Button type="submit" disabled={connecting}>
-              <PlugZap /> {connecting ? t('wa.set.connecting') : c.connected ? t('wa.set.reconnect') : t('wa.set.connect')}
+            <Button type="submit" disabled={connecting || locked}>
+              <PlugZap /> {connecting ? t('wa.set.connecting')
+                : c.connected ? t('wa.set.reconnect')
+                : ap.status === 'pending' || ap.status === 'rejected' ? t('wa.set.resend')
+                : t('wa.set.sendForApproval')}
             </Button>
           </div>
         </form>
@@ -160,9 +183,11 @@ export default function WaSettings({ onChanged }: { onChanged: () => void }) {
           <div className="flex items-start justify-between gap-4">
             <div>
               <label htmlFor="wa-ai-on" className="text-sm font-semibold text-ink-900">{t('wa.set.aiEnabled')}</label>
-              <p className="text-xs text-ink-500">{t('wa.set.aiEnabledHint')}</p>
+              <p className="text-xs text-ink-500">{c.connected ? t('wa.set.aiEnabledHint') : t('wa.set.aiLocked')}</p>
             </div>
-            <Toggle id="wa-ai-on" label={t('wa.set.aiEnabled')} checked={ai.ai_enabled} onChange={v => set('ai_enabled', v)} />
+            <div className={c.connected ? '' : 'pointer-events-none opacity-50'} aria-disabled={!c.connected}>
+              <Toggle id="wa-ai-on" label={t('wa.set.aiEnabled')} checked={ai.ai_enabled && c.connected} onChange={v => { if (c.connected) set('ai_enabled', v); }} />
+            </div>
           </div>
 
           <fieldset className="space-y-1.5">

@@ -1,6 +1,8 @@
 import {
-  Body, Controller, Get, Headers, HttpCode, Logger, Param, ParseIntPipe, Post, Put, Query, Req, Res, UnauthorizedException, UseGuards, UsePipes, ValidationPipe,
+  Body, CanActivate, Controller, ExecutionContext, ForbiddenException, Get, Headers, HttpCode, Injectable, Logger, Param, ParseIntPipe, Post, Put, Query,
+  Req, Res, UnauthorizedException, UseGuards, UsePipes, ValidationPipe,
 } from '@nestjs/common';
+import { EaDb } from '../email-agent/ea-db';
 import { Type } from 'class-transformer';
 import {
   ArrayMaxSize, IsArray, IsBoolean, IsIn, IsInt, IsNotEmpty, IsNumber, IsOptional, IsString, Matches, Max, MaxLength, Min,
@@ -12,10 +14,11 @@ import { CurrentUser } from '../../common/decorators/current-user.decorator';
 import { CodCap, CodCapabilityGuard } from '../cod/cod-capabilities';
 import { parseWebhook, signatureValid } from './wa-cloud-api';
 import { decryptWaSecret } from './wa-secrets';
-import { WaStore } from './wa-store';
+import { WaStore, isLive } from './wa-store';
 import { WaEngine } from './wa-engine.service';
 import { WaAdminService } from './wa-admin.service';
 import { WaOrdersService } from './wa-orders.service';
+import { ApprovalFilter, WaApprovalService } from './wa-approval.service';
 
 /** Meta's webhook. Public; every POST must be signed with the seller's own app secret. */
 @Controller('whatsapp/webhook')
@@ -47,6 +50,8 @@ export class WaWebhookController {
         this.logger.warn(`Rejected an unsigned or wrongly signed webhook for tenant ${account.tenant_id}`);
         throw new UnauthorizedException('Bad signature');
       }
+      // Waiting for KadeHub's approval, rejected or suspended: acknowledge, store nothing
+      if (!isLive(account)) continue;
       await this.engine.ingest(account, change);
       accepted++;
     }
@@ -119,4 +124,43 @@ export class WaDashboardController {
   @Put('settings') @CodCap('whatsapp_settings') saveSettings(@CurrentUser() u: any, @Body() b: SettingsDto) { return this.admin.saveSettings(u.tenant_id, b); }
   @Post('connect') @CodCap('whatsapp_settings') connect(@CurrentUser() u: any, @Body() b: ConnectDto) { return this.admin.connect(u.tenant_id, b); }
   @Post('disconnect') @CodCap('whatsapp_settings') disconnect(@CurrentUser() u: any) { return this.admin.disconnect(u.tenant_id); }
+}
+
+/** Super admins only, re-checked against the database (a disabled or demoted admin's token stops working). */
+@Injectable()
+export class WaSuperAdminGuard implements CanActivate {
+  constructor(private db: EaDb) {}
+
+  async canActivate(context: ExecutionContext): Promise<boolean> {
+    const { user } = context.switchToHttp().getRequest();
+    if (user?.role !== 'SUPER_ADMIN') throw new ForbiddenException('Super admin only');
+    const [row] = await this.db.rows(`SELECT role, disabled_at FROM ${this.db.userTable} WHERE id = ?`, [user.sub]);
+    if (!row || row.role !== 'SUPER_ADMIN' || row.disabled_at) throw new ForbiddenException('Super admin only');
+    return true;
+  }
+}
+
+class ApproveNumberDto {
+  @Type(() => Number) @IsNumber() @Min(0) @Max(10000) budget_cap_usd: number;
+}
+class NoteDto {
+  @IsString() @IsNotEmpty() @MaxLength(500) note: string;
+}
+
+/** KadeHub's review queue: every business's WhatsApp number is approved here before it goes live. */
+@Controller('super-admin/whatsapp')
+@UseGuards(JwtAuthGuard, WaSuperAdminGuard)
+@UsePipes(new ValidationPipe({ whitelist: true, transform: true }))
+export class WaSuperAdminController {
+  constructor(private approvals: WaApprovalService) {}
+
+  @Get('requests') list(@Query('status') status = 'pending') {
+    const filter: ApprovalFilter = (['pending', 'approved', 'rejected', 'suspended', 'all'] as const).includes(status as ApprovalFilter) ? (status as ApprovalFilter) : 'pending';
+    return this.approvals.list(filter);
+  }
+  @Get('pending-count') pendingCount() { return this.approvals.pendingCount(); }
+  @Post(':tenantId/approve') approve(@CurrentUser() u: any, @Param('tenantId', ParseIntPipe) id: number, @Body() b: ApproveNumberDto) { return this.approvals.approve(u, id, b.budget_cap_usd); }
+  @Post(':tenantId/reject') reject(@CurrentUser() u: any, @Param('tenantId', ParseIntPipe) id: number, @Body() b: NoteDto) { return this.approvals.reject(u, id, b.note); }
+  @Post(':tenantId/suspend') suspend(@CurrentUser() u: any, @Param('tenantId', ParseIntPipe) id: number, @Body() b: NoteDto) { return this.approvals.suspend(u, id, b.note); }
+  @Post(':tenantId/budget') budget(@CurrentUser() u: any, @Param('tenantId', ParseIntPipe) id: number, @Body() b: ApproveNumberDto) { return this.approvals.setBudgetCap(u, id, b.budget_cap_usd); }
 }

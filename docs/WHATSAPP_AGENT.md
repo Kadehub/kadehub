@@ -11,7 +11,7 @@ KadeHub pays for the AI, so every number is reviewed before it goes live, the sa
 ```
 owner sends details (Settings)  ->  checked with Meta, stored encrypted  ->  pending  ->  email to SUPER_ADMIN_EMAIL
 super admin (Super Admin -> WhatsApp Approvals):
-    approve  -> details re-checked with Meta, app subscribed to the number, monthly AI budget limit set -> approved (live)
+    approve  -> details re-checked with Meta, app subscribed to the number, AI limits set -> approved (live)
     reject   -> reason shown to the owner in Settings and by email; they fix the details and send again -> pending
     suspend  -> (a live number) webhook ignored, nothing sent, AI off -> approve again to resume
 ```
@@ -25,8 +25,8 @@ super admin (Super Admin -> WhatsApp Approvals):
 - Nothing is subscribed at Meta until approval, so customer messages start arriving only once KadeHub approves.
 - A pending number is reserved: no other business can submit the same Phone number ID.
 - A new token or app secret for the same approved number is checked with Meta and applied at once, without a new review. A different number goes back to `pending`.
-- Each decision is compare-and-swap on the status and the number, so two admins, or an owner changing details mid-review, can't approve stale details. Decisions are written to the super admin Activity Log (`whatsapp.approve`, `whatsapp.reject`, `whatsapp.suspend`, `whatsapp.budget`).
-- The budget limit set on approval caps what the owner can choose. It can be changed later with **Budget limit**.
+- Each decision is compare-and-swap on the status and the number, so two admins, or an owner changing details mid-review, can't approve stale details. Decisions are written to the super admin Activity Log (`whatsapp.approve`, `whatsapp.reject`, `whatsapp.suspend`, `whatsapp.ai_limits`).
+- The AI limits (monthly budget, answer quality, most AI replies per chat in an hour) are set on approval and changed later with **AI settings**. Only a super admin sets them, because KadeHub pays for Claude; the owner sees the budget and this month's cost but can't change any of them.
 - Numbers that were connected before approvals existed are moved to `pending` with the AI off by migration `501_whatsapp_approval`.
 - Emails use the existing SMTP settings. Without SMTP the request still appears in the queue, and the sidebar shows a count.
 
@@ -73,7 +73,7 @@ Tools: `search_products`, `get_product`, `send_product_photo`, `cart_add`, `cart
 ### Safety limits
 
 - **Approve mode is the default.** Every AI reply waits in the inbox until someone sends, edits or discards it. The owner can switch to automatic replies.
-- **Monthly budget per business** (default $10, capped by the limit KadeHub set on approval and by `WA_MAX_MONTHLY_BUDGET_USD`). When it's reached, the AI stops and chats are flagged for a person.
+- **Monthly budget per business** (default $10, set by a super admin, never above `WA_MAX_MONTHLY_BUDGET_USD`). When it's reached, the AI stops and chats are flagged for a person.
 - **Hourly reply cap per chat** (default 20). Past it, the chat is handed to a person.
 - **24-hour window.** WhatsApp only delivers free-form messages within 24 hours of the customer's last message. Sends after that are refused and the reply box is disabled.
 - **Exactly once.** Approving an order request claims it first (`awaiting_staff → creating`), and the COD order carries `[WA-ORDER:<id>]` in its notes, so a double click, a second tab or a retry after a crash never creates two orders.
@@ -86,8 +86,8 @@ Tools: `search_products`, `get_product`, `send_product_photo`, `cart_add`, `cart
 |---|---|---|
 | `whatsapp` | Admin (owner), cashier | Inbox, replies, approving AI replies, viewing order requests |
 | `orders_create` | Admin, cashier (unchanged) | Approving or rejecting order requests |
-| `whatsapp_settings` | Admin only | Sending the number for approval, AI settings, budget |
-| Super admin | KadeHub staff | Approving, rejecting and suspending numbers; budget limits |
+| `whatsapp_settings` | Admin only | Sending the number for approval, AI on/off, reply mode, languages, notes and instructions |
+| Super admin | KadeHub staff | Approving, rejecting and suspending numbers; AI budget, answer quality and reply limits |
 
 ## Server setup
 
@@ -98,7 +98,7 @@ Add to `backend/.env`:
 | `ANTHROPIC_API_KEY` | yes, for AI replies | KadeHub's key. All businesses' usage is billed here and metered per business in `wa_ai_usage`. Without it, messages still arrive and staff can reply. |
 | `WA_SECRET_KEY` | yes | Encrypts each business's Meta token and app secret. Random, 32+ characters: `openssl rand -hex 32`. Falls back to `COD_COURIER_SECRET`. Changing it means every business reconnects. |
 | `PUBLIC_API_URL` | yes | Public API base, e.g. `https://api.kadehub.com/api`. Used for the callback URL shown in Settings. |
-| `WA_MAX_MONTHLY_BUDGET_USD` | no (100) | Highest monthly AI budget limit any business can get, whatever a super admin sets. |
+| `WA_MAX_MONTHLY_BUDGET_USD` | no (100) | Highest monthly AI budget any business can get, whatever a super admin sets. |
 | `SUPER_ADMIN_EMAIL`, `SMTP_*` | no | Approval request emails to KadeHub and decision emails to owners. |
 | `NEXT_PUBLIC_APP_URL` | no | Links in those emails. |
 | `WHATSAPP_GRAPH_VERSION` | no (`v24.0`) | Graph API version. |

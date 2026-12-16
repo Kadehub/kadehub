@@ -67,9 +67,6 @@ class SettingsDto {
   @IsOptional() @IsArray() @ArrayMaxSize(3) @IsIn(['si', 'en', 'ta'], { each: true }) languages?: string[];
   @IsOptional() @IsIn(['si', 'en', 'ta']) first_language?: string;
   @IsOptional() @Type(() => Number) @IsNumber() @Min(0) @Max(100000) delivery_charge?: number;
-  @IsOptional() @IsIn(['low', 'medium', 'high']) effort?: string;
-  @IsOptional() @Type(() => Number) @IsNumber() @Min(0) @Max(10000) monthly_budget_usd?: number;
-  @IsOptional() @Type(() => Number) @IsInt() @Min(1) @Max(200) max_replies_per_hour?: number;
 }
 
 class ConnectDto {
@@ -140,8 +137,11 @@ export class WaSuperAdminGuard implements CanActivate {
   }
 }
 
-class ApproveNumberDto {
-  @Type(() => Number) @IsNumber() @Min(0) @Max(10000) budget_cap_usd: number;
+/** The business's AI limits; only KadeHub sets them (KadeHub pays for Claude). */
+class AiLimitsDto {
+  @IsOptional() @Type(() => Number) @IsNumber() @Min(0) @Max(10000) monthly_budget_usd?: number;
+  @IsOptional() @IsIn(['low', 'medium', 'high']) effort?: 'low' | 'medium' | 'high';
+  @IsOptional() @Type(() => Number) @IsInt() @Min(1) @Max(200) max_replies_per_hour?: number;
 }
 class NoteDto {
   @IsString() @IsNotEmpty() @MaxLength(500) note: string;
@@ -159,8 +159,8 @@ export class WaSuperAdminController {
     return this.approvals.list(filter);
   }
   @Get('pending-count') pendingCount() { return this.approvals.pendingCount(); }
-  @Post(':tenantId/approve') approve(@CurrentUser() u: any, @Param('tenantId', ParseIntPipe) id: number, @Body() b: ApproveNumberDto) { return this.approvals.approve(u, id, b.budget_cap_usd); }
+  @Post(':tenantId/approve') approve(@CurrentUser() u: any, @Param('tenantId', ParseIntPipe) id: number, @Body() b: AiLimitsDto) { return this.approvals.approve(u, id, b); }
   @Post(':tenantId/reject') reject(@CurrentUser() u: any, @Param('tenantId', ParseIntPipe) id: number, @Body() b: NoteDto) { return this.approvals.reject(u, id, b.note); }
   @Post(':tenantId/suspend') suspend(@CurrentUser() u: any, @Param('tenantId', ParseIntPipe) id: number, @Body() b: NoteDto) { return this.approvals.suspend(u, id, b.note); }
-  @Post(':tenantId/budget') budget(@CurrentUser() u: any, @Param('tenantId', ParseIntPipe) id: number, @Body() b: ApproveNumberDto) { return this.approvals.setBudgetCap(u, id, b.budget_cap_usd); }
+  @Post(':tenantId/ai-limits') aiLimits(@CurrentUser() u: any, @Param('tenantId', ParseIntPipe) id: number, @Body() b: AiLimitsDto) { return this.approvals.setAiLimits(u, id, b); }
 }

@@ -6,7 +6,7 @@ import { WaAccount, WaStore, bool, isLive } from './wa-store';
 import { WaJobs } from './wa-jobs';
 import { WaEngine } from './wa-engine.service';
 import { colomboMonth, within24h } from './wa-pure';
-import { MAX_MONTHLY_BUDGET_USD, budgetCapFor } from './wa-limits';
+import { MAX_MONTHLY_BUDGET_USD } from './wa-limits';
 import { WaNotifier } from './wa-approval.service';
 
 export { MAX_MONTHLY_BUDGET_USD };
@@ -21,9 +21,6 @@ export interface WaSettingsInput {
   languages?: string[];
   first_language?: string;
   delivery_charge?: number;
-  effort?: string;
-  monthly_budget_usd?: number;
-  max_replies_per_hour?: number;
 }
 
 export interface WaConnectInput { phone_number_id: string; waba_id: string; access_token: string; app_secret: string }
@@ -96,10 +93,10 @@ export class WaAdminService {
       },
       ai: {
         ai_enabled: a.ai_enabled, reply_mode: a.reply_mode, business_notes: a.business_notes, ai_instructions: a.ai_instructions,
-        languages: a.languages, first_language: a.first_language, delivery_charge: a.delivery_charge, effort: a.effort,
-        monthly_budget_usd: a.monthly_budget_usd, max_replies_per_hour: a.max_replies_per_hour, max_monthly_budget_usd: budgetCapFor(a),
+        languages: a.languages, first_language: a.first_language, delivery_charge: a.delivery_charge,
       },
-      usage: { month: colomboMonth(), cost_usd: Number(spend.toFixed(2)), ai_replies_sent: Number(replies?.n ?? 0) },
+      // Budget, answer quality and reply limits are KadeHub's (super admin); the owner only sees the budget
+      usage: { month: colomboMonth(), cost_usd: Number(spend.toFixed(2)), budget_usd: a.monthly_budget_usd, ai_replies_sent: Number(replies?.n ?? 0) },
       ai_available: this.engine.aiConfigured(),
     };
   }
@@ -123,9 +120,6 @@ export class WaAdminService {
     }
     if (input.first_language && ['si', 'en', 'ta'].includes(input.first_language)) patch.first_language = input.first_language;
     if (input.delivery_charge !== undefined) patch.delivery_charge = Math.max(0, Math.round(input.delivery_charge * 100) / 100);
-    if (input.effort && ['low', 'medium', 'high'].includes(input.effort)) patch.effort = input.effort;
-    if (input.monthly_budget_usd !== undefined) patch.monthly_budget_usd = Math.min(budgetCapFor(a), Math.max(0, input.monthly_budget_usd));
-    if (input.max_replies_per_hour !== undefined) patch.max_replies_per_hour = Math.min(200, Math.max(1, Math.trunc(input.max_replies_per_hour)));
     await this.store.updateAccount(tenantId, patch);
     return this.settings(tenantId);
   }

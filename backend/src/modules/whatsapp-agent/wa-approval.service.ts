@@ -14,6 +14,34 @@ export type ApprovalFilter = 'pending' | 'approved' | 'rejected' | 'suspended' |
 const esc = (s: unknown) => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]!));
 const clampCap = (v: number) => Math.min(MAX_MONTHLY_BUDGET_USD, Math.max(0, Math.round((Number(v) || 0) * 100) / 100));
 
+/** A business's AI limits. Only KadeHub's super admin sets them, because KadeHub pays for Claude. */
+export interface WaAiLimits { monthly_budget_usd?: number; effort?: string; max_replies_per_hour?: number }
+
+/** SET clauses for the limits given (clamped); budget_cap_usd follows the budget so older readers agree. */
+function limitsSql(l: WaAiLimits) {
+  const sets: string[] = [];
+  const params: unknown[] = [];
+  const applied: Record<string, unknown> = {};
+  if (l.monthly_budget_usd !== undefined) {
+    const b = clampCap(l.monthly_budget_usd);
+    sets.push('monthly_budget_usd = ?', 'budget_cap_usd = ?');
+    params.push(b, b);
+    applied.monthly_budget_usd = b;
+  }
+  if (l.effort && ['low', 'medium', 'high'].includes(l.effort)) {
+    sets.push('effort = ?');
+    params.push(l.effort);
+    applied.effort = l.effort;
+  }
+  if (l.max_replies_per_hour !== undefined) {
+    const n = Math.min(200, Math.max(1, Math.trunc(Number(l.max_replies_per_hour) || 1)));
+    sets.push('max_replies_per_hour = ?');
+    params.push(n);
+    applied.max_replies_per_hour = n;
+  }
+  return { sets, params, applied };
+}
+
 /**
  * Emails about WhatsApp approvals: the request to KadeHub's super admin, the decision to the business owner.
  * Best effort: a missing SMTP setup or a mail error never blocks the action (the request is in the admin queue).
@@ -103,7 +131,7 @@ export class WaApprovalService {
     const u = this.db.userTable;
     const rows = await this.db.rows(
       `SELECT a.tenant_id, a.phone_number_id, a.waba_id, a.display_phone, a.verified_name, a.approval_status, a.approval_note,
-              a.submitted_at, a.reviewed_at, a.connected_at, a.last_error, a.ai_enabled, a.reply_mode, a.budget_cap_usd, a.monthly_budget_usd,
+              a.submitted_at, a.reviewed_at, a.connected_at, a.last_error, a.ai_enabled, a.reply_mode, a.monthly_budget_usd, a.effort, a.max_replies_per_hour,
               (SELECT name FROM tenant WHERE id = a.tenant_id) AS tenant_name,
               (SELECT name FROM cod_business WHERE tenant_id = a.tenant_id ORDER BY id LIMIT 1) AS business_name,
               (SELECT email FROM ${u} WHERE tenant_id = a.tenant_id AND role = 'ADMIN' ORDER BY id LIMIT 1) AS owner_email,
@@ -125,8 +153,9 @@ export class WaApprovalService {
       submitted_at: r.submitted_at ?? null, reviewed_at: r.reviewed_at ?? null, reviewer_name: r.reviewer_name ?? null,
       connected_at: r.connected_at ?? null, last_error: r.last_error ?? null,
       ai_enabled: bool(r.ai_enabled), reply_mode: r.reply_mode === 'auto' ? 'auto' : 'approve',
-      budget_cap_usd: r.budget_cap_usd == null ? null : Number(r.budget_cap_usd),
       monthly_budget_usd: Number(r.monthly_budget_usd ?? 0),
+      effort: (['low', 'medium', 'high'].includes(r.effort) ? r.effort : 'medium') as 'low' | 'medium' | 'high',
+      max_replies_per_hour: Number(r.max_replies_per_hour ?? 20),
       month_cost_usd: Number(Number(r.month_cost_usd ?? 0).toFixed(2)),
     }));
   }
@@ -137,8 +166,11 @@ export class WaApprovalService {
     return a;
   }
 
-  /** Re-checks the saved details with Meta, subscribes the app to the number and makes it live. The AI stays as the owner left it (off). */
-  async approve(admin: Admin, tenantId: number, budgetCapUsd: number) {
+  /**
+   * Re-checks the saved details with Meta, subscribes the app to the number and makes it live, with the AI limits given
+   * (any left out keep their current value). The AI stays as the owner left it (off).
+   */
+  async approve(admin: Admin, tenantId: number, limits: WaAiLimits = {}) {
     const a = await this.load(tenantId);
     if (a.approval_status !== 'pending' && a.approval_status !== 'suspended') {
       throw new ConflictException(`This number is ${a.approval_status}, not waiting for approval.`);
@@ -155,17 +187,17 @@ export class WaApprovalService {
       await this.store.updateAccount(tenantId, { last_error: error.slice(0, 500) });
       throw new BadRequestException(error);
     }
-    const cap = clampCap(budgetCapUsd);
+    const l = limitsSql(limits);
     const now = new Date();
     const won = await this.db.exec(
       `UPDATE wa_account SET approval_status = 'approved', approval_note = NULL, reviewed_by = ?, reviewed_at = ?, connected_at = ?, last_error = NULL,
               display_phone = COALESCE(?, display_phone), verified_name = COALESCE(?, verified_name),
-              budget_cap_usd = ?, monthly_budget_usd = LEAST(monthly_budget_usd, ?), updated_at = ?
+              ${l.sets.map(x => `${x}, `).join('')}updated_at = ?
         WHERE tenant_id = ? AND approval_status = ? AND phone_number_id = ?`,
-      [admin.sub, now, now, info.display_phone ?? null, info.verified_name ?? null, cap, cap, now, tenantId, a.approval_status, a.phone_number_id],
+      [admin.sub, now, now, info.display_phone ?? null, info.verified_name ?? null, ...l.params, now, tenantId, a.approval_status, a.phone_number_id],
     );
     if (!won) throw new ConflictException('This request changed while you were reviewing it. Reload and check it again.');
-    await this.audit(admin, 'whatsapp.approve', tenantId, { phone: info.display_phone ?? a.display_phone, budget_cap_usd: cap, from: a.approval_status });
+    await this.audit(admin, 'whatsapp.approve', tenantId, { phone: info.display_phone ?? a.display_phone, ...l.applied, from: a.approval_status });
     void this.notifier?.decided(tenantId, 'approved', null);
     return { ok: true };
   }
@@ -203,16 +235,14 @@ export class WaApprovalService {
     return { ok: true };
   }
 
-  /** Changes the business's monthly AI budget limit; its own budget is lowered to fit. */
-  async setBudgetCap(admin: Admin, tenantId: number, budgetCapUsd: number) {
+  /** Changes the business's AI limits: monthly budget, answer quality and replies per chat per hour. */
+  async setAiLimits(admin: Admin, tenantId: number, limits: WaAiLimits) {
     await this.load(tenantId);
-    const cap = clampCap(budgetCapUsd);
-    await this.db.exec(
-      'UPDATE wa_account SET budget_cap_usd = ?, monthly_budget_usd = LEAST(monthly_budget_usd, ?), updated_at = ? WHERE tenant_id = ?',
-      [cap, cap, new Date(), tenantId],
-    );
-    await this.audit(admin, 'whatsapp.budget', tenantId, { budget_cap_usd: cap });
-    return { ok: true, budget_cap_usd: cap };
+    const l = limitsSql(limits);
+    if (!l.sets.length) throw new BadRequestException('Nothing to change.');
+    await this.db.exec(`UPDATE wa_account SET ${l.sets.join(', ')}, updated_at = ? WHERE tenant_id = ?`, [...l.params, new Date(), tenantId]);
+    await this.audit(admin, 'whatsapp.ai_limits', tenantId, l.applied);
+    return { ok: true, ...l.applied };
   }
 
   /** Same table and shape as the super admin activity log (SuperAdminOpsService.audit). */

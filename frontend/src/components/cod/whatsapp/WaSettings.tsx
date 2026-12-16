@@ -98,8 +98,7 @@ export default function WaSettings({ onChanged }: { onChanged: () => void }) {
     try {
       const { data } = await api.put<WaSettingsView>('/cod/whatsapp/settings', {
         ai_enabled: ai.ai_enabled, reply_mode: ai.reply_mode, business_notes: ai.business_notes, ai_instructions: ai.ai_instructions,
-        languages: ai.languages, first_language: ai.first_language, delivery_charge: Number(ai.delivery_charge) || 0, effort: ai.effort,
-        monthly_budget_usd: Number(ai.monthly_budget_usd) || 0, max_replies_per_hour: Number(ai.max_replies_per_hour) || 1,
+        languages: ai.languages, first_language: ai.first_language, delivery_charge: Number(ai.delivery_charge) || 0,
       });
       apply(data);
       toast.success(t('wa.set.saved'));
@@ -230,24 +229,8 @@ export default function WaSettings({ onChanged }: { onChanged: () => void }) {
             <TextArea id="wa-instructions" rows={3} maxLength={4000} value={ai.ai_instructions} onChange={e => set('ai_instructions', e.target.value)} />
           </Field>
 
-          <div className="grid gap-4 sm:grid-cols-3">
-            <Field label={t('wa.set.effort')} htmlFor="wa-effort">
-              <NativeSelect id="wa-effort" value={ai.effort} onChange={e => set('effort', e.target.value as Ai['effort'])}>
-                {(['low', 'medium', 'high'] as const).map(x => <option key={x} value={x}>{t(`wa.set.effort.${x}`)}</option>)}
-              </NativeSelect>
-            </Field>
-            <Field label={t('wa.set.budget')} htmlFor="wa-budget" hint={t('wa.set.budgetHint', { max: `$${ai.max_monthly_budget_usd}` })}>
-              <TextInput id="wa-budget" type="number" min={0} max={ai.max_monthly_budget_usd} step="1" value={ai.monthly_budget_usd}
-                onChange={e => set('monthly_budget_usd', e.target.value as unknown as number)} />
-            </Field>
-            <Field label={t('wa.set.maxReplies')} htmlFor="wa-max-replies">
-              <TextInput id="wa-max-replies" type="number" min={1} max={200} step="1" value={ai.max_replies_per_hour}
-                onChange={e => set('max_replies_per_hour', e.target.value as unknown as number)} />
-            </Field>
-          </div>
-
           <div className="flex flex-wrap items-center justify-between gap-2 border-t border-ink-100 pt-3">
-            <p className="text-xs text-ink-500">{t('wa.set.usage', { cost: `$${view.usage.cost_usd.toFixed(2)}`, replies: view.usage.ai_replies_sent })}</p>
+            <p className="text-xs text-ink-500">{t('wa.set.usage', { cost: `$${view.usage.cost_usd.toFixed(2)}`, budget: `$${view.usage.budget_usd.toFixed(2)}`, replies: view.usage.ai_replies_sent })}</p>
             <Button type="submit" disabled={saving}>{saving ? t('common.saving') : t('wa.set.save')}</Button>
           </div>
         </form>

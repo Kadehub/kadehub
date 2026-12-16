@@ -1,7 +1,7 @@
 'use client';
 import { useCallback, useEffect, useState } from 'react';
 import toast from 'react-hot-toast';
-import { Check, MessageCircle, PauseCircle, Wallet, X } from 'lucide-react';
+import { Check, MessageCircle, PauseCircle, SlidersHorizontal, X } from 'lucide-react';
 import api from '../../../lib/api';
 import Modal from '../../../components/ui/Modal';
 import { errMsg, inputCls } from '../../../components/super-admin/bits';
@@ -27,13 +27,17 @@ interface WaRequest {
   last_error: string | null;
   ai_enabled: boolean;
   reply_mode: 'approve' | 'auto';
-  budget_cap_usd: number | null;
   monthly_budget_usd: number;
+  effort: Effort;
+  max_replies_per_hour: number;
   month_cost_usd: number;
 }
 
-/** What the modal is doing: approve (with a budget limit), change the limit, or reject / suspend (with a reason). */
-type Action = { kind: 'approve' | 'budget' | 'reject' | 'suspend'; row: WaRequest } | null;
+type Effort = 'low' | 'medium' | 'high';
+const EFFORT_LABEL: Record<Effort, string> = { low: 'Fast', medium: 'Balanced (recommended)', high: 'Most careful' };
+
+/** What the modal is doing: approve (with the AI limits), change the AI limits, or reject / suspend (with a reason). */
+type Action = { kind: 'approve' | 'ai-limits' | 'reject' | 'suspend'; row: WaRequest } | null;
 
 const PILL: Record<Status, { bg: string; fg: string; label: string }> = {
   pending: { bg: '#FFF8E1', fg: '#B45309', label: 'waiting for review' },
@@ -42,7 +46,6 @@ const PILL: Record<Status, { bg: string; fg: string; label: string }> = {
   suspended: { bg: '#F1F5F9', fg: '#475569', label: 'suspended' },
 };
 const when = (d: string | null) => (d ? new Date(d).toLocaleString('en-LK', { dateStyle: 'medium', timeStyle: 'short' }) : '—');
-const DEFAULT_CAP = 10;
 
 /** KadeHub reviews every COD business's WhatsApp number here before the AI assistant can use it. */
 export default function WhatsAppApprovalsPage() {
@@ -50,7 +53,9 @@ export default function WhatsAppApprovalsPage() {
   const [rows, setRows] = useState<WaRequest[]>([]);
   const [loading, setLoading] = useState(true);
   const [action, setAction] = useState<Action>(null);
-  const [cap, setCap] = useState(String(DEFAULT_CAP));
+  const [budget, setBudget] = useState('10');
+  const [effort, setEffort] = useState<Effort>('medium');
+  const [maxReplies, setMaxReplies] = useState('20');
   const [note, setNote] = useState('');
   const [busy, setBusy] = useState(false);
 
@@ -69,7 +74,9 @@ export default function WhatsAppApprovalsPage() {
 
   const open = (kind: NonNullable<Action>['kind'], row: WaRequest) => {
     setAction({ kind, row });
-    setCap(String(row.budget_cap_usd ?? DEFAULT_CAP));
+    setBudget(String(row.monthly_budget_usd));
+    setEffort(row.effort);
+    setMaxReplies(String(row.max_replies_per_hour));
     setNote('');
   };
 
@@ -80,11 +87,13 @@ export default function WhatsAppApprovalsPage() {
     setBusy(true);
     try {
       const path = `/super-admin/whatsapp/${row.tenant_id}/${kind}`;
-      if (kind === 'approve' || kind === 'budget') await api.post(path, { budget_cap_usd: Number(cap) || 0 });
+      if (kind === 'approve' || kind === 'ai-limits') {
+        await api.post(path, { monthly_budget_usd: Number(budget) || 0, effort, max_replies_per_hour: Math.max(1, Math.trunc(Number(maxReplies) || 1)) });
+      }
       else await api.post(path, { note: note.trim() });
       toast.success({
         approve: `${row.business_name} is live on WhatsApp`,
-        budget: 'Budget limit saved',
+        'ai-limits': 'AI settings saved',
         reject: 'Request rejected. The owner sees your reason.',
         suspend: `${row.business_name} is suspended`,
       }[kind]);
@@ -99,7 +108,7 @@ export default function WhatsAppApprovalsPage() {
 
   const modalTitle = action && {
     approve: action.row.status === 'suspended' ? 'Resume WhatsApp' : 'Approve WhatsApp number',
-    budget: 'Monthly AI budget limit',
+    'ai-limits': 'AI settings',
     reject: 'Reject request',
     suspend: 'Suspend WhatsApp',
   }[action.kind];
@@ -155,7 +164,9 @@ export default function WhatsAppApprovalsPage() {
                     {r.status === 'approved' && (
                       <>
                         <p>AI: <span className="font-semibold">{r.ai_enabled ? (r.reply_mode === 'auto' ? 'on, replies automatically' : 'on, owner approves replies') : 'off'}</span></p>
-                        <p>AI cost this month: <span className="font-semibold">${r.month_cost_usd.toFixed(2)}</span> of ${r.monthly_budget_usd.toFixed(2)} (limit {r.budget_cap_usd == null ? 'platform default' : `$${r.budget_cap_usd.toFixed(2)}`})</p>
+                        <p>AI cost this month: <span className="font-semibold">${r.month_cost_usd.toFixed(2)}</span> of ${r.monthly_budget_usd.toFixed(2)}</p>
+                        <p>Answer quality: <span className="font-semibold">{EFFORT_LABEL[r.effort]}</span></p>
+                        <p>Most AI replies per chat in an hour: <span className="font-semibold">{r.max_replies_per_hour}</span></p>
                       </>
                     )}
                     {r.note && <p className="sm:col-span-2" style={{ color: r.status === 'rejected' ? '#C92A2A' : '#475569' }}>Reason given: {r.note}</p>}
@@ -182,9 +193,9 @@ export default function WhatsAppApprovalsPage() {
                   )}
                   {r.status === 'approved' && (
                     <>
-                      <button disabled={busy} onClick={() => open('budget', r)}
+                      <button disabled={busy} onClick={() => open('ai-limits', r)}
                         className="flex items-center justify-center gap-1.5 px-3 py-2 rounded-xl text-xs font-bold border border-ink-200 text-ink-600 hover:bg-ink-50">
-                        <Wallet size={14} /> Budget limit
+                        <SlidersHorizontal size={14} /> AI settings
                       </button>
                       <button disabled={busy} onClick={() => open('suspend', r)}
                         className="flex items-center justify-center gap-1.5 px-3 py-2 rounded-xl text-xs font-bold border border-ink-200 text-ink-600 hover:bg-red-50 hover:text-red-600">
@@ -200,7 +211,7 @@ export default function WhatsAppApprovalsPage() {
       )}
 
       <Modal open={!!action} onClose={() => setAction(null)} title={modalTitle || ''}>
-        {action && (action.kind === 'approve' || action.kind === 'budget') && (
+        {action && (action.kind === 'approve' || action.kind === 'ai-limits') && (
           <div className="space-y-3">
             {action.kind === 'approve' && (
               <p className="text-sm text-ink-500">
@@ -208,9 +219,23 @@ export default function WhatsAppApprovalsPage() {
                 Customer messages start arriving straight away. The owner switches the AI on when they are ready.
               </p>
             )}
-            <label className="block text-sm font-medium text-ink-700" htmlFor="wa-cap">Monthly AI budget limit (USD, paid by KadeHub)</label>
-            <input id="wa-cap" type="number" min={0} step="1" value={cap} onChange={e => setCap(e.target.value)} className={inputCls} />
-            <p className="text-xs text-ink-400">The owner can set their budget up to this. The server&apos;s platform limit (WA_MAX_MONTHLY_BUDGET_USD) still applies.</p>
+            <div>
+              <label className="block text-sm font-medium text-ink-700 mb-1" htmlFor="wa-budget">Monthly AI budget (USD, paid by KadeHub)</label>
+              <input id="wa-budget" type="number" min={0} step="1" value={budget} onChange={e => setBudget(e.target.value)} className={inputCls} />
+              <p className="text-xs text-ink-400 mt-1">The AI stops replying when this month&apos;s cost reaches it. The server&apos;s platform limit (WA_MAX_MONTHLY_BUDGET_USD) still applies.</p>
+            </div>
+            <div>
+              <label className="block text-sm font-medium text-ink-700 mb-1" htmlFor="wa-effort">Answer quality</label>
+              <select id="wa-effort" value={effort} onChange={e => setEffort(e.target.value as Effort)} className={inputCls}>
+                {(Object.keys(EFFORT_LABEL) as Effort[]).map(x => <option key={x} value={x}>{EFFORT_LABEL[x]}</option>)}
+              </select>
+              <p className="text-xs text-ink-400 mt-1">More careful answers cost more per reply.</p>
+            </div>
+            <div>
+              <label className="block text-sm font-medium text-ink-700 mb-1" htmlFor="wa-max-replies">Most AI replies per chat in an hour</label>
+              <input id="wa-max-replies" type="number" min={1} max={200} step="1" value={maxReplies} onChange={e => setMaxReplies(e.target.value)} className={inputCls} />
+            </div>
+            <p className="text-xs text-ink-400">The business owner can&apos;t change these.</p>
           </div>
         )}
         {action && (action.kind === 'reject' || action.kind === 'suspend') && (
@@ -229,7 +254,7 @@ export default function WhatsAppApprovalsPage() {
           <button onClick={submit} disabled={busy || (!!action && (action.kind === 'reject' || action.kind === 'suspend') && !note.trim())}
             className="px-4 py-2 rounded-xl text-sm font-bold text-white disabled:opacity-50"
             style={{ background: action && (action.kind === 'reject' || action.kind === 'suspend') ? '#C92A2A' : '#00796B' }}>
-            {busy ? 'Working…' : action ? { approve: action.row.status === 'suspended' ? 'Resume' : 'Approve', budget: 'Save limit', reject: 'Reject', suspend: 'Suspend' }[action.kind] : ''}
+            {busy ? 'Working…' : action ? { approve: action.row.status === 'suspended' ? 'Resume' : 'Approve', 'ai-limits': 'Save', reject: 'Reject', suspend: 'Suspend' }[action.kind] : ''}
           </button>
         </div>
       </Modal>

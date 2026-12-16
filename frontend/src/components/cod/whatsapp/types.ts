@@ -104,12 +104,9 @@ export interface WaSettingsView {
     languages: string[];
     first_language: string;
     delivery_charge: number;
-    effort: 'low' | 'medium' | 'high';
-    monthly_budget_usd: number;
-    max_replies_per_hour: number;
-    max_monthly_budget_usd: number;
   };
-  usage: { month: string; cost_usd: number; ai_replies_sent: number };
+  /** budget_usd is set by KadeHub (super admin), not the owner. */
+  usage: { month: string; cost_usd: number; budget_usd: number; ai_replies_sent: number };
   ai_available: boolean;
 }
 

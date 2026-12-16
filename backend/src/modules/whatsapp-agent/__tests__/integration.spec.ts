@@ -319,25 +319,35 @@ const sent: Array<{ to: string; msg: any }> = [];
     await approvals.reject(SUPER_ADMIN, NEW_TENANT, 'Business name does not match the Meta verified name.');
     const s1 = await admin.settings(NEW_TENANT);
     expect(s1.connection.approval).toMatchObject({ status: 'rejected', note: 'Business name does not match the Meta verified name.' });
-    await expect(approvals.approve(SUPER_ADMIN, NEW_TENANT, 20)).rejects.toThrow(/rejected/);
+    await expect(approvals.approve(SUPER_ADMIN, NEW_TENANT, { monthly_budget_usd: 20 })).rejects.toThrow(/rejected/);
     const s2 = await connectNew();
     expect(s2.connection.approval).toMatchObject({ status: 'pending', note: null });
   });
 
-  it('approving re-checks with Meta, subscribes the app, sets the budget limit and makes the number live', async () => {
+  it('approving re-checks with Meta, subscribes the app, sets the AI limits and makes the number live', async () => {
     meta.fail = 'Invalid OAuth access token';
-    await expect(approvals.approve(SUPER_ADMIN, NEW_TENANT, 25)).rejects.toThrow(/Invalid OAuth/);
+    await expect(approvals.approve(SUPER_ADMIN, NEW_TENANT, { monthly_budget_usd: 25 })).rejects.toThrow(/Invalid OAuth/);
     expect((await admin.settings(NEW_TENANT)).connection.approval.status).toBe('pending');
     meta.fail = '';
     const subs = meta.subscribeCalls;
-    await approvals.approve(SUPER_ADMIN, NEW_TENANT, 25);
+    await approvals.approve(SUPER_ADMIN, NEW_TENANT, { monthly_budget_usd: 25, effort: 'high', max_replies_per_hour: 5 });
     expect(meta.subscribeCalls).toBe(subs + 1);
-    await expect(approvals.approve(SUPER_ADMIN, NEW_TENANT, 25)).rejects.toThrow(/approved/);
+    await expect(approvals.approve(SUPER_ADMIN, NEW_TENANT, { monthly_budget_usd: 25 })).rejects.toThrow(/approved/);
     const s1 = await admin.settings(NEW_TENANT);
     expect(s1.connection).toMatchObject({ connected: true, approval: { status: 'approved' } });
     expect(s1.ai.ai_enabled).toBe(false); // the owner switches the AI on
-    expect(s1.ai.max_monthly_budget_usd).toBe(25);
-    expect((await admin.saveSettings(NEW_TENANT, { monthly_budget_usd: 500, ai_enabled: true })).ai).toMatchObject({ monthly_budget_usd: 25, ai_enabled: true });
+    expect(s1.usage.budget_usd).toBe(25);
+    expect(s1.ai).not.toHaveProperty('effort');
+    expect(await store.account(NEW_TENANT)).toMatchObject({ monthly_budget_usd: 25, effort: 'high', max_replies_per_hour: 5 });
+    // The owner can't change the AI limits: they aren't settings any more
+    const s2 = await admin.saveSettings(NEW_TENANT, { monthly_budget_usd: 500, effort: 'low', ai_enabled: true } as any);
+    expect(s2.ai.ai_enabled).toBe(true);
+    expect(await store.account(NEW_TENANT)).toMatchObject({ monthly_budget_usd: 25, effort: 'high' });
+    // Only the super admin changes them, clamped to the platform limit
+    await expect(approvals.setAiLimits(SUPER_ADMIN, NEW_TENANT, {})).rejects.toThrow(/Nothing/);
+    await approvals.setAiLimits(SUPER_ADMIN, NEW_TENANT, { monthly_budget_usd: 1e6, max_replies_per_hour: 30 });
+    expect(await store.account(NEW_TENANT)).toMatchObject({ monthly_budget_usd: 100, effort: 'high', max_replies_per_hour: 30 });
+    await approvals.setAiLimits(SUPER_ADMIN, NEW_TENANT, { monthly_budget_usd: 25 });
     expect((await postNew('333', 'wamid.new.2')).accepted).toBe(1);
     expect(Number(await newMessages())).toBe(1);
     expect((await approvals.pendingCount()).count).toBe(0);
@@ -353,7 +363,7 @@ const sent: Array<{ to: string; msg: any }> = [];
     expect(moved.connection.approval.status).toBe('pending');
     expect(moved.ai.ai_enabled).toBe(false);
     expect((await postNew('555', 'wamid.new.3')).accepted).toBe(0);
-    await approvals.approve(SUPER_ADMIN, NEW_TENANT, 25);
+    await approvals.approve(SUPER_ADMIN, NEW_TENANT, { monthly_budget_usd: 25 });
   });
 
   it('suspending stops receiving and sending, and the owner can\'t undo it by sending details again', async () => {
@@ -377,7 +387,7 @@ const sent: Array<{ to: string; msg: any }> = [];
     expect(m.status).toBe('failed');
     expect(m.error).toMatch(/not approved/);
     // Approving again resumes it
-    await approvals.approve(SUPER_ADMIN, NEW_TENANT, 10);
+    await approvals.approve(SUPER_ADMIN, NEW_TENANT, { monthly_budget_usd: 10 });
     expect((await admin.settings(NEW_TENANT)).connection.approval.status).toBe('approved');
     expect((await approvals.list('approved')).map(r => r.tenant_id)).toContain(NEW_TENANT);
   });

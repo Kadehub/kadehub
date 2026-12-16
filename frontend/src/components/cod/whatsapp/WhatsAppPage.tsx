@@ -1,0 +1,116 @@
+'use client';
+
+import { useCallback, useEffect, useState } from 'react';
+import { MessageCircle, ShieldCheck, Bot } from 'lucide-react';
+import { MascotState } from '../../brand/Mascot';
+import { Badge, Button, PageHeader, cn } from '../ui';
+import api from '../../../lib/api';
+import { useT } from '../../../lib/cod/i18n/client';
+import { useCodCan } from '../../../lib/cod/capabilities';
+import type { WaOverview } from './types';
+import Inbox from './Inbox';
+import OrderRequests from './OrderRequests';
+import WaSettings from './WaSettings';
+
+type Tab = 'chats' | 'orders' | 'settings';
+const POLL_MS = 8_000;
+
+/** cod.kadehub.com/whatsapp: the seller's WhatsApp inbox, AI order requests and assistant settings. */
+export default function WhatsAppPage() {
+  const t = useT();
+  const can = useCodCan();
+  const canSettings = can('whatsapp_settings');
+  const [tab, setTab] = useState<Tab>('chats');
+  const [overview, setOverview] = useState<WaOverview | null>(null);
+  const [failed, setFailed] = useState(false);
+  const [openChatId, setOpenChatId] = useState<number | null>(null);
+
+  // ?tab=orders / ?chat=12 deep links (read once; no useSearchParams so the page needs no Suspense boundary)
+  useEffect(() => {
+    const q = new URLSearchParams(window.location.search);
+    const wanted = q.get('tab');
+    if (wanted === 'orders' || (wanted === 'settings' && canSettings)) setTab(wanted);
+    const chat = Number(q.get('chat'));
+    if (chat > 0) setOpenChatId(chat);
+  }, [canSettings]);
+
+  const loadOverview = useCallback(async () => {
+    try {
+      const { data } = await api.get<WaOverview>('/cod/whatsapp/overview');
+      setOverview(data);
+      setFailed(false);
+    } catch {
+      setFailed(true);
+    }
+  }, []);
+
+  useEffect(() => {
+    loadOverview();
+    const timer = setInterval(() => { if (document.visibilityState === 'visible') loadOverview(); }, POLL_MS);
+    return () => clearInterval(timer);
+  }, [loadOverview]);
+
+  if (failed && !overview) {
+    return <MascotState variant="error" title={t('app.loadErrorTitle')} description={t('app.loadErrorBody')} action={<Button onClick={loadOverview}>{t('common.retry')}</Button>} />;
+  }
+  if (!overview) return <MascotState variant="loading" size="sm" title={t('app.loading')} />;
+
+  const showSetup = !overview.connected && tab !== 'settings';
+  const tabs: { id: Tab; label: string; count?: number }[] = [
+    { id: 'chats', label: t('wa.tab.chats'), count: overview.counts.attention + overview.counts.pending_replies },
+    { id: 'orders', label: t('wa.tab.orders'), count: overview.counts.pending_orders },
+    ...(canSettings ? [{ id: 'settings' as Tab, label: t('wa.tab.settings') }] : []),
+  ];
+  const openChat = (id: number) => { setOpenChatId(id); setTab('chats'); };
+
+  return (
+    <div className="space-y-4">
+      <PageHeader
+        title={<span className="inline-flex items-center gap-2"><MessageCircle className="h-5 w-5 text-emerald-600" /> {t('nav.whatsapp')}</span>}
+        subtitle={t('wa.subtitle')}
+        actions={overview.connected ? (
+          <div className="flex flex-wrap items-center gap-2">
+            {overview.display_phone && <Badge>{overview.display_phone}</Badge>}
+            <Badge tone={overview.ai_enabled ? 'green' : 'gray'}>
+              <Bot className="h-3 w-3" />
+              {overview.ai_enabled ? t('wa.status.aiOn') : t('wa.status.aiOff')}
+            </Badge>
+            {overview.ai_enabled && (
+              <Badge tone={overview.reply_mode === 'approve' ? 'amber' : 'brand'}>
+                <ShieldCheck className="h-3 w-3" />
+                {overview.reply_mode === 'approve' ? t('wa.status.approveMode') : t('wa.status.autoMode')}
+              </Badge>
+            )}
+          </div>
+        ) : undefined}
+      />
+
+      {overview.ai_enabled && !overview.ai_available && (
+        <div role="status" className="rounded-xl bg-amber-50 px-4 py-2.5 text-sm text-amber-900">{t('wa.aiUnavailable')}</div>
+      )}
+
+      <div role="tablist" className="flex gap-1 overflow-x-auto border-b border-ink-200">
+        {tabs.map(x => (
+          <button key={x.id} role="tab" aria-selected={tab === x.id} onClick={() => setTab(x.id)}
+            className={cn('-mb-px inline-flex items-center gap-1.5 whitespace-nowrap border-b-2 px-3 py-2 text-sm font-semibold transition-colors',
+              tab === x.id ? 'border-[color:var(--cod-primary)] text-ink-900' : 'border-transparent text-ink-500 hover:text-ink-800')}>
+            {x.label}
+            {!!x.count && <span className="rounded-full bg-red-600 px-1.5 text-2xs font-bold leading-4 text-white">{x.count}</span>}
+          </button>
+        ))}
+      </div>
+
+      {showSetup ? (
+        <MascotState variant="empty" title={t('wa.notConnectedTitle')}
+          description={canSettings ? t('wa.notConnectedBody') : t('wa.notConnectedStaff')}
+          action={canSettings ? <Button onClick={() => setTab('settings')}>{t('wa.goSettings')}</Button> : undefined} />
+      ) : tab === 'chats' ? (
+        <Inbox openChatId={openChatId} onOpenChat={setOpenChatId} onChanged={loadOverview} onOpenOrders={() => setTab('orders')} />
+      ) : tab === 'orders' ? (
+        <OrderRequests onOpenChat={openChat} onChanged={loadOverview} />
+      ) : (
+        <WaSettings onChanged={loadOverview} />
+      )}
+    </div>
+  );
+}

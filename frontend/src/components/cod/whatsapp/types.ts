@@ -1,0 +1,113 @@
+/** Shapes returned by /api/cod/whatsapp/* (backend/src/modules/whatsapp-agent). */
+
+export interface WaOverview {
+  connected: boolean;
+  display_phone: string | null;
+  verified_name: string | null;
+  last_error: string | null;
+  ai_enabled: boolean;
+  reply_mode: 'approve' | 'auto';
+  ai_available: boolean;
+  counts: { attention: number; pending_replies: number; pending_orders: number; unread: number };
+}
+
+export interface WaChatSummary {
+  id: number;
+  wa_id: string;
+  name: string | null;
+  handler: 'ai' | 'human';
+  last_message_at: string | null;
+  preview: string | null;
+  unread: number;
+  needs_attention: boolean;
+  attention_reason: string | null;
+  pending_replies: number;
+  can_reply: boolean;
+}
+
+export type WaMessageStatus = 'received' | 'pending_approval' | 'queued' | 'sent' | 'delivered' | 'read' | 'failed' | 'discarded';
+
+export interface WaMessage {
+  id: number;
+  direction: 'in' | 'out';
+  author: 'customer' | 'ai' | 'staff' | 'system';
+  kind: string;
+  body: string | null;
+  media_url: string | null;
+  status: WaMessageStatus;
+  error: string | null;
+  created_at: string;
+}
+
+export interface WaDelivery { name?: string; address?: string; city?: string; phone?: string; notes?: string }
+
+export interface WaChatDetail {
+  id: number;
+  wa_id: string;
+  name: string | null;
+  profile_name: string | null;
+  handler: 'ai' | 'human';
+  needs_attention: boolean;
+  attention_reason: string | null;
+  cart: { item_id: number; quantity: number }[];
+  delivery: WaDelivery;
+  memory: Record<string, string>;
+  can_reply: boolean;
+  open_order_request: { id: number; total: number } | null;
+  messages: WaMessage[];
+}
+
+export interface WaOrderRequest {
+  id: number;
+  chat_id: number;
+  status: 'awaiting_staff' | 'creating' | 'failed' | 'order_created' | 'rejected';
+  customer: { wa_id: string; name: string | null };
+  lines: { item_id: number; name: string; sku: string; quantity: number; unit_price: number; line_total: number }[];
+  delivery: WaDelivery;
+  subtotal: number;
+  delivery_charge: number;
+  total: number;
+  cod_order_id: number | null;
+  invoice_number: string | null;
+  reject_reason: string | null;
+  failure_reason: string | null;
+  created_at: string;
+  decided_at: string | null;
+}
+
+export interface WaSettingsView {
+  connection: {
+    connected: boolean;
+    phone_number_id: string | null;
+    waba_id: string | null;
+    display_phone: string | null;
+    verified_name: string | null;
+    has_app_secret: boolean;
+    connected_at: string | null;
+    last_error: string | null;
+    webhook_url: string;
+    verify_token: string;
+  };
+  ai: {
+    ai_enabled: boolean;
+    reply_mode: 'approve' | 'auto';
+    business_notes: string;
+    ai_instructions: string;
+    languages: string[];
+    first_language: string;
+    delivery_charge: number;
+    effort: 'low' | 'medium' | 'high';
+    monthly_budget_usd: number;
+    max_replies_per_hour: number;
+    max_monthly_budget_usd: number;
+  };
+  usage: { month: string; cost_usd: number; ai_replies_sent: number };
+  ai_available: boolean;
+}
+
+/** "+94 77 123 4567" from a wa_id. */
+export function formatWaNumber(waId: string): string {
+  const d = waId.replace(/\D/g, '');
+  if (d.length === 11 && d.startsWith('94')) return `+94 ${d.slice(2, 4)} ${d.slice(4, 7)} ${d.slice(7)}`;
+  return `+${d}`;
+}

@@ -43,7 +43,8 @@ import { CodSettlementsService } from './cod-settlements.service';
     CodExpensesController, CodFinanceController,
   ],
   // CodExpensesService is exported for the financial summary (listExpenses / listPersonal with a date range)
-  exports: [CodExpensesService],
+  // CodService is exported for the WhatsApp assistant, which creates approved orders through createOrder
+  exports: [CodExpensesService, CodService],
   providers: [CodAccountService, CodService, CodExpensesService, CodAuditService, CodCapabilityGuard, CodFinanceService, CodCouriersService, CodCourierSyncService, CodSettlementsService],
 })
 export class CodModule {}

@@ -4,7 +4,7 @@ import { useCallback, useEffect, useMemo, useState } from 'react';
 import Link from 'next/link';
 import { usePathname, useRouter } from 'next/navigation';
 import {
-  LayoutDashboard, Package, Receipt, Wallet, BarChart3, CreditCard, Settings, BookImage, LogOut, Banknote, Coins, MoreHorizontal, LayoutGrid, Home,
+  LayoutDashboard, Package, Receipt, Wallet, BarChart3, CreditCard, Settings, BookImage, LogOut, Banknote, Coins, MoreHorizontal, LayoutGrid, Home, MessageCircle,
 } from 'lucide-react';
 import { useAuthHydrated, useAuthStore } from '../../hooks/useAuth';
 import api from '../../lib/api';
@@ -126,6 +126,7 @@ function navItems(t: ReturnType<typeof useT>, itemsLabel: string): { href: strin
     { href: '/dashboard', label: t('nav.dashboard'), icon: LayoutDashboard, cap: 'reports' },
     { href: '/items', label: itemsLabel, icon: Package },
     { href: '/orders', label: t('nav.orders'), icon: Receipt },
+    { href: '/whatsapp', label: t('nav.whatsapp'), icon: MessageCircle, cap: 'whatsapp' },
     { href: '/credit', label: t('nav.credit'), icon: Banknote, cap: 'credit' },
     { href: '/courier-cash', label: t('nav.courierCash'), icon: Coins, cap: 'reports' },
     { href: '/catalog', label: t('nav.catalog'), icon: BookImage },

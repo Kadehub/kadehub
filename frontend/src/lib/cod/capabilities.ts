@@ -6,13 +6,14 @@ import { useAuthStore } from '../../hooks/useAuth';
  * The UI uses this only to hide what the user can't do; the backend guard is the real check.
  */
 export type CodCapability =
-  | 'orders_create' | 'orders_status' | 'credit' | 'costs' | 'expenses' | 'reports' | 'personal_finance' | 'couriers';
+  | 'orders_create' | 'orders_status' | 'credit' | 'costs' | 'expenses' | 'reports' | 'personal_finance' | 'couriers'
+  | 'whatsapp' | 'whatsapp_settings';
 
-const ALL: CodCapability[] = ['orders_create', 'orders_status', 'credit', 'costs', 'expenses', 'reports', 'personal_finance', 'couriers'];
+const ALL: CodCapability[] = ['orders_create', 'orders_status', 'credit', 'costs', 'expenses', 'reports', 'personal_finance', 'couriers', 'whatsapp', 'whatsapp_settings'];
 
 const ROLE_CAPABILITIES: Record<string, CodCapability[]> = {
   ADMIN: ALL,
-  CASHIER: ['orders_create', 'orders_status', 'credit'],
+  CASHIER: ['orders_create', 'orders_status', 'credit', 'whatsapp'],
 };
 
 export function hasCodCapability(role: string | undefined, cap: CodCapability): boolean {

@@ -18,7 +18,8 @@ async function bootstrap() {
   await runPendingMigrations(migrateDs);
   await migrateDs.destroy();
 
-  const app = await NestFactory.create<NestExpressApplication>(AppModule);
+  // rawBody: the WhatsApp webhook checks Meta's signature over the exact bytes received
+  const app = await NestFactory.create<NestExpressApplication>(AppModule, { rawBody: true });
   app.setGlobalPrefix('api');
   const allowedOrigins = (process.env.FRONTEND_URL || 'http://localhost:3000').split(',').map(s => s.trim()).filter(Boolean);
   app.enableCors({

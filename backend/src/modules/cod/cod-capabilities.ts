@@ -15,15 +15,17 @@ export type CodCapability =
   | 'expenses'         // business expenses
   | 'reports'          // reports and the dashboard
   | 'personal_finance' // the owner's personal expenses, budget and remaining cash
-  | 'couriers';        // rename and remove the business's own couriers
+  | 'couriers'         // rename and remove the business's own couriers
+  | 'whatsapp'         // WhatsApp inbox: read chats, reply, approve AI replies
+  | 'whatsapp_settings'; // connect the WhatsApp number and set up the AI assistant
 
 export const ALL_COD_CAPABILITIES: CodCapability[] = [
-  'orders_create', 'orders_status', 'credit', 'costs', 'expenses', 'reports', 'personal_finance', 'couriers',
+  'orders_create', 'orders_status', 'credit', 'costs', 'expenses', 'reports', 'personal_finance', 'couriers', 'whatsapp', 'whatsapp_settings',
 ];
 
 export const ROLE_CAPABILITIES: Record<string, CodCapability[]> = {
   ADMIN: ALL_COD_CAPABILITIES,
-  CASHIER: ['orders_create', 'orders_status', 'credit'],
+  CASHIER: ['orders_create', 'orders_status', 'credit', 'whatsapp'],
 };
 
 export function hasCodCapability(role: string | undefined, cap: CodCapability): boolean {

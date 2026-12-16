@@ -1,0 +1,193 @@
+import { DataSource } from 'typeorm';
+import type { Migration } from './migrations';
+
+/**
+ * Schema for the COD WhatsApp AI assistant (tables prefixed wa_). Works on Postgres (production) and MySQL/MariaDB (local).
+ *
+ *  wa_account      one per tenant: the seller's own WhatsApp Cloud API number (token and app secret encrypted) and AI settings
+ *  wa_chat         one per customer number per tenant: who is replying (AI or a person), cart, delivery details, memory
+ *  wa_message      every message in and out; inbound Meta ids are unique, so a re-delivered webhook is stored once
+ *  wa_order_draft  an order the AI collected, waiting for a staff member to approve it into a real cod_order
+ *  wa_job          durable queue (respond / send), claimed by compare-and-swap like ea_job
+ *  wa_ai_usage     tokens and cost of every Claude call, for the per-tenant monthly budget
+ */
+
+const TABLES = ['wa_ai_usage', 'wa_job', 'wa_order_draft', 'wa_message', 'wa_chat', 'wa_account'];
+
+export const WA_DEFAULT_MODEL = 'claude-opus-5-5';
+
+type Col = { pg: string; my: string };
+const C = {
+  id: { pg: 'SERIAL PRIMARY KEY', my: 'INT NOT NULL AUTO_INCREMENT PRIMARY KEY' },
+  ts: { pg: 'TIMESTAMPTZ NULL', my: 'DATETIME(3) NULL' },
+  tsNow: { pg: 'TIMESTAMPTZ NOT NULL DEFAULT NOW()', my: 'DATETIME(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3)' },
+  text: { pg: 'TEXT NULL', my: 'MEDIUMTEXT NULL' },
+  bool: { pg: 'BOOLEAN NOT NULL DEFAULT FALSE', my: 'TINYINT(1) NOT NULL DEFAULT 0' },
+  money: { pg: 'DECIMAL(14,2) NOT NULL DEFAULT 0', my: 'DECIMAL(14,2) NOT NULL DEFAULT 0' },
+};
+const same = (sql: string): Col => ({ pg: sql, my: sql });
+
+function createTable(ds: DataSource, pg: boolean, name: string, cols: Record<string, Col>, extra: string[] = []) {
+  const body = [...Object.entries(cols).map(([k, c]) => `${k} ${pg ? c.pg : c.my}`), ...extra].join(',\n  ');
+  const tail = pg ? '' : ' ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci';
+  return ds.query(`CREATE TABLE ${name} (\n  ${body}\n)${tail}`);
+}
+
+async function index(ds: DataSource, _pg: boolean, name: string, table: string, cols: string) {
+  await ds.query(`CREATE INDEX ${name} ON ${table} (${cols})`);
+}
+
+async function createSchema(ds: DataSource, pg: boolean) {
+  await createTable(ds, pg, 'wa_account', {
+    id: C.id,
+    tenant_id: same('INT NOT NULL UNIQUE'),
+    // Connection (the seller's own Meta app and number)
+    phone_number_id: same('VARCHAR(40) NULL UNIQUE'),
+    waba_id: same('VARCHAR(40) NULL'),
+    display_phone: same('VARCHAR(40) NULL'),
+    verified_name: same('VARCHAR(200) NULL'),
+    access_token_enc: C.text,
+    app_secret_enc: C.text,
+    // Meta echoes this when the seller registers the webhook; unique per tenant
+    verify_token: same('VARCHAR(64) NOT NULL UNIQUE'),
+    connected_at: C.ts,
+    last_error: same('VARCHAR(500) NULL'),
+    // The AI starts off, and in approve-every-reply mode, until the owner turns it on
+    ai_enabled: C.bool,
+    reply_mode: same("VARCHAR(10) NOT NULL DEFAULT 'approve'"),
+    business_notes: C.text,
+    ai_instructions: C.text,
+    languages: same("VARCHAR(20) NOT NULL DEFAULT 'si,en,ta'"),
+    first_language: same("VARCHAR(5) NOT NULL DEFAULT 'si'"),
+    delivery_charge: C.money,
+    model: same(`VARCHAR(60) NOT NULL DEFAULT '${WA_DEFAULT_MODEL}'`),
+    effort: same("VARCHAR(10) NOT NULL DEFAULT 'medium'"),
+    monthly_budget_usd: same('DECIMAL(10,2) NOT NULL DEFAULT 10'),
+    max_replies_per_hour: same('INT NOT NULL DEFAULT 20'),
+    budget_alerted_month: same('VARCHAR(7) NULL'),
+    created_at: C.tsNow,
+    updated_at: C.tsNow,
+  });
+
+  await createTable(ds, pg, 'wa_chat', {
+    id: C.id,
+    tenant_id: same('INT NOT NULL'),
+    wa_id: same('VARCHAR(20) NOT NULL'),
+    profile_name: same('VARCHAR(200) NULL'),
+    customer_name: same('VARCHAR(200) NULL'),
+    // ai: the assistant replies; human: a staff member took over (or the AI escalated)
+    handler: same("VARCHAR(10) NOT NULL DEFAULT 'ai'"),
+    cart: C.text,
+    delivery: C.text,
+    memory: C.text,
+    summary: C.text,
+    answered_upto_id: same('INT NOT NULL DEFAULT 0'),
+    summarized_upto_id: same('INT NOT NULL DEFAULT 0'),
+    reply_lease_until: C.ts,
+    last_inbound_at: C.ts,
+    last_message_at: C.ts,
+    last_message_preview: same('VARCHAR(200) NULL'),
+    unread_count: same('INT NOT NULL DEFAULT 0'),
+    needs_attention: C.bool,
+    attention_reason: same('VARCHAR(500) NULL'),
+    created_at: C.tsNow,
+  }, ['CONSTRAINT wa_chat_tenant_wa UNIQUE (tenant_id, wa_id)']);
+  await index(ds, pg, 'wa_chat_recent_idx', 'wa_chat', 'tenant_id, last_message_at');
+
+  await createTable(ds, pg, 'wa_message', {
+    id: C.id,
+    tenant_id: same('INT NOT NULL'),
+    chat_id: same('INT NOT NULL'),
+    direction: same('VARCHAR(3) NOT NULL'),
+    // customer | ai | staff | system
+    author: same('VARCHAR(10) NOT NULL'),
+    // text | image | audio | video | document | sticker | location | other
+    kind: same("VARCHAR(12) NOT NULL DEFAULT 'text'"),
+    body: C.text,
+    media_id: same('VARCHAR(100) NULL'),
+    media_url: same('VARCHAR(500) NULL'),
+    mime: same('VARCHAR(100) NULL'),
+    wa_message_id: same('VARCHAR(120) NULL UNIQUE'),
+    // received | pending_approval | queued | sent | delivered | read | failed | discarded
+    status: same("VARCHAR(20) NOT NULL DEFAULT 'received'"),
+    error: same('VARCHAR(500) NULL'),
+    sent_by_user_id: same('INT NULL'),
+    created_at: C.tsNow,
+  });
+  await index(ds, pg, 'wa_message_chat_idx', 'wa_message', 'chat_id, id');
+  await index(ds, pg, 'wa_message_status_idx', 'wa_message', 'tenant_id, status');
+
+  await createTable(ds, pg, 'wa_order_draft', {
+    id: C.id,
+    tenant_id: same('INT NOT NULL'),
+    chat_id: same('INT NOT NULL'),
+    // awaiting_staff → creating → order_created | rejected | failed
+    status: same("VARCHAR(20) NOT NULL DEFAULT 'awaiting_staff'"),
+    order_lines: C.text,
+    delivery: C.text,
+    subtotal: C.money,
+    delivery_charge: C.money,
+    total: C.money,
+    cod_order_id: same('INT NULL UNIQUE'),
+    invoice_number: same('VARCHAR(40) NULL'),
+    reject_reason: same('VARCHAR(500) NULL'),
+    failure_reason: same('VARCHAR(500) NULL'),
+    decided_by: same('INT NULL'),
+    decided_at: C.ts,
+    created_at: C.tsNow,
+    updated_at: C.tsNow,
+  });
+  await index(ds, pg, 'wa_order_draft_status_idx', 'wa_order_draft', 'tenant_id, status');
+  await index(ds, pg, 'wa_order_draft_chat_idx', 'wa_order_draft', 'chat_id, status');
+
+  await createTable(ds, pg, 'wa_job', {
+    id: C.id,
+    tenant_id: same('INT NOT NULL'),
+    kind: same('VARCHAR(20) NOT NULL'),
+    idempotency_key: same('VARCHAR(190) NOT NULL UNIQUE'),
+    payload: C.text,
+    status: same("VARCHAR(12) NOT NULL DEFAULT 'queued'"),
+    attempts: same('INT NOT NULL DEFAULT 0'),
+    max_attempts: same('INT NOT NULL DEFAULT 5'),
+    run_after: C.tsNow,
+    lease_owner: same('VARCHAR(60) NULL'),
+    lease_expires_at: C.ts,
+    last_error: same('VARCHAR(1000) NULL'),
+    finished_at: C.ts,
+    created_at: C.tsNow,
+  });
+  await index(ds, pg, 'wa_job_due_idx', 'wa_job', 'status, run_after');
+
+  await createTable(ds, pg, 'wa_ai_usage', {
+    id: C.id,
+    tenant_id: same('INT NOT NULL'),
+    chat_id: same('INT NULL'),
+    month: same('VARCHAR(7) NOT NULL'),
+    purpose: same('VARCHAR(20) NOT NULL'),
+    model: same('VARCHAR(60) NOT NULL'),
+    input_tokens: same('INT NOT NULL DEFAULT 0'),
+    output_tokens: same('INT NOT NULL DEFAULT 0'),
+    cache_read_tokens: same('INT NOT NULL DEFAULT 0'),
+    cache_write_tokens: same('INT NOT NULL DEFAULT 0'),
+    cost_usd: same('DECIMAL(12,5) NOT NULL DEFAULT 0'),
+    created_at: C.tsNow,
+  });
+  await index(ds, pg, 'wa_ai_usage_month_idx', 'wa_ai_usage', 'tenant_id, month');
+}
+
+async function dropEverything(ds: DataSource, pg: boolean) {
+  for (const t of TABLES) await ds.query(pg ? `DROP TABLE IF EXISTS ${t} CASCADE` : `DROP TABLE IF EXISTS ${t}`);
+}
+
+export const WHATSAPP_AGENT_MIGRATIONS: Migration[] = [
+  {
+    id: '500_whatsapp_agent',
+    up: async (ds, dialect) => {
+      const pg = dialect === 'postgres';
+      // Clears a half-applied earlier attempt: the runner records a migration only once all of it succeeded
+      await dropEverything(ds, pg);
+      await createSchema(ds, pg);
+    },
+    down: async (ds, dialect) => dropEverything(ds, dialect === 'postgres'),
+  },
+];

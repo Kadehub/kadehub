@@ -1,0 +1,271 @@
+import { BadRequestException, ConflictException, Injectable, NotFoundException } from '@nestjs/common';
+import { EaDb } from '../email-agent/ea-db';
+import { CloudApi } from './wa-cloud-api';
+import { decryptWaSecret, encryptWaSecret, WaSecretMissing } from './wa-secrets';
+import { WaStore, bool } from './wa-store';
+import { WaJobs } from './wa-jobs';
+import { WaEngine } from './wa-engine.service';
+import { colomboMonth, within24h } from './wa-pure';
+
+type Actor = { sub: number; tenant_id: number; role?: string };
+
+export interface WaSettingsInput {
+  ai_enabled?: boolean;
+  reply_mode?: 'approve' | 'auto';
+  business_notes?: string;
+  ai_instructions?: string;
+  languages?: string[];
+  first_language?: string;
+  delivery_charge?: number;
+  effort?: string;
+  monthly_budget_usd?: number;
+  max_replies_per_hour?: number;
+}
+
+export interface WaConnectInput { phone_number_id: string; waba_id: string; access_token: string; app_secret: string }
+
+/** Public URL Meta calls; shown in Settings so the seller can paste it into their Meta app. */
+export function webhookUrl() {
+  const base = (process.env.PUBLIC_API_URL || process.env.API_PUBLIC_URL || 'https://api.kadehub.com').replace(/\/+$/, '');
+  return `${base}${base.endsWith('/api') ? '' : '/api'}/whatsapp/webhook`;
+}
+
+/** Upper limit the seller can set; KadeHub pays for Claude, so this protects the platform too. */
+export const MAX_MONTHLY_BUDGET_USD = Number(process.env.WA_MAX_MONTHLY_BUDGET_USD || 100);
+
+@Injectable()
+export class WaAdminService {
+  constructor(private db: EaDb, private store: WaStore, private jobs: WaJobs, private engine: WaEngine) {}
+
+  // ───────────── overview and settings ─────────────
+
+  async overview(tenantId: number) {
+    const a = await this.store.ensureAccount(tenantId);
+    const [counts] = await this.db.rows(
+      `SELECT
+         (SELECT COUNT(*) FROM wa_chat WHERE tenant_id = ? AND needs_attention = ${this.db.pg ? 'TRUE' : '1'}) AS attention,
+         (SELECT COUNT(*) FROM wa_message WHERE tenant_id = ? AND status = 'pending_approval') AS pending_replies,
+         (SELECT COUNT(*) FROM wa_order_draft WHERE tenant_id = ? AND status IN ('awaiting_staff', 'failed')) AS pending_orders,
+         (SELECT COUNT(*) FROM wa_chat WHERE tenant_id = ? AND unread_count > 0) AS unread`,
+      [tenantId, tenantId, tenantId, tenantId],
+    );
+    return {
+      connected: !!(a.phone_number_id && a.access_token_enc),
+      display_phone: a.display_phone, verified_name: a.verified_name, last_error: a.last_error,
+      ai_enabled: a.ai_enabled, reply_mode: a.reply_mode,
+      ai_available: this.engine.aiConfigured(),
+      counts: {
+        attention: Number(counts.attention), pending_replies: Number(counts.pending_replies),
+        pending_orders: Number(counts.pending_orders), unread: Number(counts.unread),
+      },
+    };
+  }
+
+  async settings(tenantId: number) {
+    const a = await this.store.ensureAccount(tenantId);
+    const spend = await this.engine.monthSpend(tenantId);
+    const [replies] = await this.db.rows(
+      `SELECT COUNT(*) AS n FROM wa_message WHERE tenant_id = ? AND author = 'ai' AND status IN ('sent', 'delivered', 'read') AND created_at >= ?`,
+      [tenantId, new Date(`${colomboMonth()}-01T00:00:00+05:30`)],
+    );
+    return {
+      connection: {
+        connected: !!(a.phone_number_id && a.access_token_enc),
+        phone_number_id: a.phone_number_id, waba_id: a.waba_id, display_phone: a.display_phone, verified_name: a.verified_name,
+        has_app_secret: !!a.app_secret_enc, connected_at: a.connected_at, last_error: a.last_error,
+        webhook_url: webhookUrl(), verify_token: a.verify_token,
+      },
+      ai: {
+        ai_enabled: a.ai_enabled, reply_mode: a.reply_mode, business_notes: a.business_notes, ai_instructions: a.ai_instructions,
+        languages: a.languages, first_language: a.first_language, delivery_charge: a.delivery_charge, effort: a.effort,
+        monthly_budget_usd: a.monthly_budget_usd, max_replies_per_hour: a.max_replies_per_hour, max_monthly_budget_usd: MAX_MONTHLY_BUDGET_USD,
+      },
+      usage: { month: colomboMonth(), cost_usd: Number(spend.toFixed(2)), ai_replies_sent: Number(replies?.n ?? 0) },
+      ai_available: this.engine.aiConfigured(),
+    };
+  }
+
+  async saveSettings(tenantId: number, input: WaSettingsInput) {
+    const a = await this.store.ensureAccount(tenantId);
+    const patch: Record<string, unknown> = {};
+    if (input.ai_enabled !== undefined) {
+      if (input.ai_enabled && !(a.phone_number_id && a.access_token_enc)) throw new BadRequestException('Connect your WhatsApp number first.');
+      patch.ai_enabled = input.ai_enabled;
+    }
+    if (input.reply_mode) patch.reply_mode = input.reply_mode;
+    if (input.business_notes !== undefined) patch.business_notes = input.business_notes.trim().slice(0, 6000);
+    if (input.ai_instructions !== undefined) patch.ai_instructions = input.ai_instructions.trim().slice(0, 4000);
+    if (input.languages) {
+      const langs = [...new Set(input.languages.filter(l => ['si', 'en', 'ta'].includes(l)))];
+      if (!langs.length) throw new BadRequestException('Choose at least one language.');
+      patch.languages = langs.join(',');
+    }
+    if (input.first_language && ['si', 'en', 'ta'].includes(input.first_language)) patch.first_language = input.first_language;
+    if (input.delivery_charge !== undefined) patch.delivery_charge = Math.max(0, Math.round(input.delivery_charge * 100) / 100);
+    if (input.effort && ['low', 'medium', 'high'].includes(input.effort)) patch.effort = input.effort;
+    if (input.monthly_budget_usd !== undefined) patch.monthly_budget_usd = Math.min(MAX_MONTHLY_BUDGET_USD, Math.max(0, input.monthly_budget_usd));
+    if (input.max_replies_per_hour !== undefined) patch.max_replies_per_hour = Math.min(200, Math.max(1, Math.trunc(input.max_replies_per_hour)));
+    await this.store.updateAccount(tenantId, patch);
+    return this.settings(tenantId);
+  }
+
+  /**
+   * Saves the seller's own Meta app details: checks the token can see the number, the number belongs to the
+   * WABA, and subscribes the app to the number's webhooks. Secrets are stored encrypted and never sent back.
+   */
+  async connect(tenantId: number, input: WaConnectInput, api: (id: string, token: string) => CloudApi = (id, t) => new CloudApi(id, t)) {
+    const a = await this.store.ensureAccount(tenantId);
+    const phoneId = input.phone_number_id.trim();
+    const other = await this.store.accountByPhoneNumberId(phoneId);
+    if (other && other.tenant_id !== tenantId) throw new ConflictException('This WhatsApp number is already connected to another KadeHub account.');
+    const token = input.access_token.trim() || decryptWaSecret(a.access_token_enc) || '';
+    const secret = input.app_secret.trim() || decryptWaSecret(a.app_secret_enc) || '';
+    if (!token || !secret) throw new BadRequestException('The access token and the app secret are both needed.');
+
+    const client = api(phoneId, token);
+    const info = await client.phoneInfo();
+    if (!info.ok) throw new BadRequestException(`Meta did not accept these details: ${info.error}`);
+    const sub = await client.subscribe(input.waba_id.trim());
+    if (!sub.ok) throw new BadRequestException(`Could not subscribe to the number's messages: ${sub.error}`);
+
+    let tokenEnc: string;
+    let secretEnc: string;
+    try {
+      tokenEnc = encryptWaSecret(token);
+      secretEnc = encryptWaSecret(secret);
+    } catch (e) {
+      if (e instanceof WaSecretMissing) throw new BadRequestException('WhatsApp can\'t be connected yet: the server has no encryption key. Ask KadeHub support.');
+      throw e;
+    }
+    await this.store.updateAccount(tenantId, {
+      phone_number_id: phoneId, waba_id: input.waba_id.trim(), access_token_enc: tokenEnc, app_secret_enc: secretEnc,
+      display_phone: info.display_phone ?? null, verified_name: info.verified_name ?? null, connected_at: new Date(), last_error: null,
+    });
+    return this.settings(tenantId);
+  }
+
+  async disconnect(tenantId: number) {
+    await this.store.ensureAccount(tenantId);
+    await this.store.updateAccount(tenantId, {
+      phone_number_id: null, waba_id: null, access_token_enc: null, app_secret_enc: null, display_phone: null, verified_name: null,
+      connected_at: null, ai_enabled: false,
+    });
+    return this.settings(tenantId);
+  }
+
+  // ───────────── inbox ─────────────
+
+  async chats(tenantId: number, filter: string, q: string) {
+    const where = ['c.tenant_id = ?'];
+    const params: unknown[] = [tenantId];
+    const t = this.db.pg ? 'TRUE' : '1';
+    if (filter === 'attention') where.push(`c.needs_attention = ${t}`);
+    if (filter === 'human') where.push(`c.handler = 'human'`);
+    if (filter === 'unread') where.push('c.unread_count > 0');
+    if (filter === 'pending') where.push(`EXISTS (SELECT 1 FROM wa_message m WHERE m.chat_id = c.id AND m.status = 'pending_approval')`);
+    const needle = q.trim().toLowerCase();
+    if (needle) {
+      where.push('(LOWER(COALESCE(c.customer_name, \'\')) LIKE ? OR LOWER(COALESCE(c.profile_name, \'\')) LIKE ? OR c.wa_id LIKE ?)');
+      params.push(`%${needle}%`, `%${needle}%`, `%${needle.replace(/\D/g, '') || needle}%`);
+    }
+    const rows = await this.db.rows(
+      `SELECT c.id, c.wa_id, c.customer_name, c.profile_name, c.handler, c.last_message_at, c.last_message_preview, c.last_inbound_at,
+              c.unread_count, c.needs_attention, c.attention_reason,
+              (SELECT COUNT(*) FROM wa_message m WHERE m.chat_id = c.id AND m.status = 'pending_approval') AS pending_replies
+         FROM wa_chat c WHERE ${where.join(' AND ')}
+        ORDER BY c.last_message_at DESC LIMIT 200`,
+      params,
+    );
+    return rows.map((r: any) => ({
+      id: Number(r.id), wa_id: r.wa_id, name: r.customer_name || r.profile_name || null, handler: r.handler,
+      last_message_at: r.last_message_at, preview: r.last_message_preview, unread: Number(r.unread_count),
+      needs_attention: bool(r.needs_attention), attention_reason: r.attention_reason, pending_replies: Number(r.pending_replies),
+      can_reply: within24h(r.last_inbound_at),
+    }));
+  }
+
+  async chat(tenantId: number, chatId: number) {
+    const chat = await this.store.chat(tenantId, chatId);
+    if (!chat) throw new NotFoundException('Chat not found');
+    const messages = await this.store.recentMessages(chat.id, 150);
+    if (chat.unread_count) await this.store.updateChat(chat.id, { unread_count: 0 });
+    const draft = await this.store.openDraft(chat.id);
+    return {
+      id: chat.id, wa_id: chat.wa_id, name: chat.customer_name || chat.profile_name || null, profile_name: chat.profile_name,
+      handler: chat.handler, needs_attention: chat.needs_attention, attention_reason: chat.attention_reason,
+      cart: chat.cart, delivery: chat.delivery, memory: chat.memory, can_reply: within24h(chat.last_inbound_at),
+      open_order_request: draft,
+      messages: messages.map(m => ({
+        id: m.id, direction: m.direction, author: m.author, kind: m.kind, body: m.body, media_url: m.media_url,
+        status: m.status, error: m.error, created_at: m.created_at,
+      })),
+    };
+  }
+
+  /** A staff reply takes the chat over from the AI; the switch hands it back. */
+  async staffReply(actor: Actor, chatId: number, body: string) {
+    const chat = await this.store.chat(actor.tenant_id, chatId);
+    if (!chat) throw new NotFoundException('Chat not found');
+    if (!within24h(chat.last_inbound_at)) throw new BadRequestException('The customer last wrote more than 24 hours ago, so WhatsApp won\'t deliver a normal message. Wait for them to write again.');
+    const id = await this.store.insertMessage({
+      tenant_id: actor.tenant_id, chat_id: chatId, direction: 'out', author: 'staff', body: body.trim().slice(0, 4096), status: 'queued', sent_by_user_id: actor.sub,
+    });
+    await this.jobs.enqueue(this.db, actor.tenant_id, 'send', `send:${id}`, { messageId: id });
+    await this.store.updateChat(chatId, { handler: 'human', needs_attention: false, attention_reason: null });
+    // The AI's unsent drafts in this chat are now out of date
+    await this.db.exec(`UPDATE wa_message SET status = 'discarded' WHERE chat_id = ? AND status = 'pending_approval'`, [chatId]);
+    return { ok: true, id };
+  }
+
+  async setHandler(tenantId: number, chatId: number, handler: 'ai' | 'human') {
+    const chat = await this.store.chat(tenantId, chatId);
+    if (!chat) throw new NotFoundException('Chat not found');
+    const patch: Record<string, unknown> = { handler };
+    if (handler === 'ai') {
+      // Messages a person already dealt with aren't answered again by the AI
+      const [last] = await this.db.rows(`SELECT MAX(id) AS id FROM wa_message WHERE chat_id = ? AND direction = 'in'`, [chatId]);
+      Object.assign(patch, { needs_attention: false, attention_reason: null, answered_upto_id: Number(last?.id ?? chat.answered_upto_id) });
+    }
+    await this.store.updateChat(chatId, patch);
+    return { ok: true };
+  }
+
+  async resolveAttention(tenantId: number, chatId: number) {
+    const chat = await this.store.chat(tenantId, chatId);
+    if (!chat) throw new NotFoundException('Chat not found');
+    await this.store.updateChat(chatId, { needs_attention: false, attention_reason: null });
+    return { ok: true };
+  }
+
+  /** Sends an AI reply that was held for approval, as written or edited. */
+  async approveReply(actor: Actor, messageId: number, body?: string) {
+    const msg = await this.store.message(actor.tenant_id, messageId);
+    if (!msg) throw new NotFoundException('Message not found');
+    const chat = await this.store.chat(actor.tenant_id, msg.chat_id);
+    if (!chat || !within24h(chat.last_inbound_at)) throw new BadRequestException('More than 24 hours since the customer wrote; WhatsApp won\'t deliver this now.');
+    const text = body?.trim();
+    const won = await this.db.exec(
+      `UPDATE wa_message SET status = 'queued', sent_by_user_id = ?${text && msg.kind === 'text' ? ', body = ?' : ''} WHERE id = ? AND status = 'pending_approval'`,
+      text && msg.kind === 'text' ? [actor.sub, text.slice(0, 4096), messageId] : [actor.sub, messageId],
+    );
+    if (!won) throw new ConflictException('This reply was already sent or discarded.');
+    await this.db.exec('UPDATE wa_chat SET last_message_at = ?, last_message_preview = ? WHERE id = ?', [new Date(), (text || msg.body || '[photo]').slice(0, 200), msg.chat_id]);
+    await this.jobs.enqueue(this.db, actor.tenant_id, 'send', `send:${messageId}`, { messageId });
+    return { ok: true };
+  }
+
+  async discardReply(tenantId: number, messageId: number) {
+    const won = await this.db.exec(`UPDATE wa_message SET status = 'discarded' WHERE id = ? AND tenant_id = ? AND status = 'pending_approval'`, [messageId, tenantId]);
+    if (!won) throw new ConflictException('This reply was already sent or discarded.');
+    return { ok: true };
+  }
+
+  /** A failed send, tried again. */
+  async retrySend(tenantId: number, messageId: number) {
+    const msg = await this.store.message(tenantId, messageId);
+    if (!msg || msg.status !== 'failed' || msg.direction !== 'out') throw new ConflictException('Only a failed message can be sent again.');
+    await this.db.exec(`UPDATE wa_message SET status = 'queued', error = NULL WHERE id = ? AND status = 'failed'`, [messageId]);
+    await this.jobs.enqueue(this.db, tenantId, 'send', `send:${messageId}:retry:${Date.now()}`, { messageId });
+    return { ok: true };
+  }
+}

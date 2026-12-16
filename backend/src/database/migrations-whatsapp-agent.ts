@@ -4,8 +4,9 @@ import type { Migration } from './migrations';
 /**
  * Schema for the COD WhatsApp AI assistant (tables prefixed wa_). Works on Postgres (production) and MySQL/MariaDB (local).
  *
- *  wa_account      one per tenant: the seller's own WhatsApp Cloud API number (token and app secret encrypted) and AI settings
- *  wa_chat         one per customer number per tenant: who is replying (AI or a person), cart, delivery details, memory
+ *  wa_account      one per WhatsApp number (a tenant can have several, 503): the seller's own Cloud API number (token and
+ *                  app secret encrypted), its assistant type and AI settings
+ *  wa_chat         one per customer per number: who is replying (AI or a person), cart, delivery details, memory
  *  wa_message      every message in and out; inbound Meta ids are unique, so a re-delivered webhook is stored once
  *  wa_order_draft  an order the AI collected, waiting for a staff member to approve it into a real cod_order
  *  wa_job          durable queue (respond / send), claimed by compare-and-swap like ea_job
@@ -18,6 +19,9 @@ const TABLES = ['wa_ai_usage', 'wa_job', 'wa_order_draft', 'wa_message', 'wa_cha
 export const WA_DEFAULT_MODEL = 'claude-haiku-5-5';
 /** The models a super admin can choose for a business's assistant. */
 export const WA_MODELS = ['claude-haiku-5-5', 'claude-sonnet-5-5', 'claude-opus-5-5'] as const;
+/** shop: catalogue, cart and COD order requests. enquiries: a class or service business; answers questions, collects enquiries. */
+export const WA_ASSISTANT_TYPES = ['shop', 'enquiries'] as const;
+export type WaAssistantType = (typeof WA_ASSISTANT_TYPES)[number];
 
 type Col = { pg: string; my: string };
 const C = {
@@ -237,4 +241,94 @@ export const WHATSAPP_AGENT_MIGRATIONS: Migration[] = [
       await ds.query(`ALTER TABLE wa_account ALTER COLUMN model SET DEFAULT 'claude-opus-5-5'`);
     },
   },
+  {
+    /**
+     * Several WhatsApp numbers per business, each with its own assistant, settings, budget and KadeHub approval:
+     *   wa_account   no longer one per tenant; label (the business name on this number) and assistant_type
+     *                ('shop' takes COD orders, 'enquiries' answers questions and collects class enquiries)
+     *   wa_chat      belongs to a number: the same customer writing to two numbers is two chats
+     *   wa_ai_usage  belongs to a number, for its own monthly budget
+     * Each step checks first, so a run that stopped halfway can simply run again.
+     */
+    id: '503_whatsapp_multi_number',
+    up: async (ds, dialect) => {
+      const pg = dialect === 'postgres';
+      if (!(await hasColumn(ds, pg, 'wa_account', 'label'))) await ds.query('ALTER TABLE wa_account ADD COLUMN label VARCHAR(100) NULL');
+      if (!(await hasColumn(ds, pg, 'wa_account', 'assistant_type'))) {
+        await ds.query("ALTER TABLE wa_account ADD COLUMN assistant_type VARCHAR(12) NOT NULL DEFAULT 'shop'");
+      }
+      for (const name of await singleColumnUniques(ds, pg, 'wa_account', 'tenant_id')) {
+        await ds.query(pg ? `ALTER TABLE wa_account DROP CONSTRAINT ${name}` : `ALTER TABLE wa_account DROP INDEX \`${name}\``);
+      }
+      await indexOnce(ds, pg, 'wa_account_tenant_idx', 'wa_account', 'tenant_id');
+
+      if (!(await hasColumn(ds, pg, 'wa_chat', 'account_id'))) await ds.query('ALTER TABLE wa_chat ADD COLUMN account_id INT NOT NULL DEFAULT 0');
+      // Until now a tenant had one number, so every chat belongs to it
+      await ds.query('UPDATE wa_chat SET account_id = COALESCE((SELECT MIN(a.id) FROM wa_account a WHERE a.tenant_id = wa_chat.tenant_id), 0) WHERE account_id = 0');
+      if (await hasIndex(ds, pg, 'wa_chat', 'wa_chat_tenant_wa')) {
+        await ds.query(pg ? 'ALTER TABLE wa_chat DROP CONSTRAINT wa_chat_tenant_wa' : 'ALTER TABLE wa_chat DROP INDEX wa_chat_tenant_wa');
+      }
+      if (!(await hasIndex(ds, pg, 'wa_chat', 'wa_chat_account_wa'))) await ds.query('ALTER TABLE wa_chat ADD CONSTRAINT wa_chat_account_wa UNIQUE (account_id, wa_id)');
+      await indexOnce(ds, pg, 'wa_chat_account_recent_idx', 'wa_chat', 'account_id, last_message_at');
+
+      if (!(await hasColumn(ds, pg, 'wa_ai_usage', 'account_id'))) await ds.query('ALTER TABLE wa_ai_usage ADD COLUMN account_id INT NULL');
+      await ds.query('UPDATE wa_ai_usage SET account_id = (SELECT MIN(a.id) FROM wa_account a WHERE a.tenant_id = wa_ai_usage.tenant_id) WHERE account_id IS NULL');
+      await indexOnce(ds, pg, 'wa_ai_usage_account_month_idx', 'wa_ai_usage', 'account_id, month');
+    },
+    // Only works while every business still has one number
+    down: async (ds, dialect) => {
+      const pg = dialect === 'postgres';
+      const dropIndex = (name: string, table: string) => ds.query(pg ? `DROP INDEX IF EXISTS ${name}` : `DROP INDEX ${name} ON ${table}`);
+      await dropIndex('wa_ai_usage_account_month_idx', 'wa_ai_usage');
+      await ds.query('ALTER TABLE wa_ai_usage DROP COLUMN account_id');
+      await dropIndex('wa_chat_account_recent_idx', 'wa_chat');
+      await ds.query(pg ? 'ALTER TABLE wa_chat DROP CONSTRAINT wa_chat_account_wa' : 'ALTER TABLE wa_chat DROP INDEX wa_chat_account_wa');
+      await ds.query('ALTER TABLE wa_chat DROP COLUMN account_id');
+      await ds.query('ALTER TABLE wa_chat ADD CONSTRAINT wa_chat_tenant_wa UNIQUE (tenant_id, wa_id)');
+      await dropIndex('wa_account_tenant_idx', 'wa_account');
+      await ds.query('ALTER TABLE wa_account ADD CONSTRAINT wa_account_tenant_id_key UNIQUE (tenant_id)');
+      await ds.query('ALTER TABLE wa_account DROP COLUMN assistant_type');
+      await ds.query('ALTER TABLE wa_account DROP COLUMN label');
+    },
+  },
 ];
+
+// ── schema checks for re-runnable migrations (names are constants from this file, never user input) ──
+
+const schema = (pg: boolean) => (pg ? 'current_schema()' : 'DATABASE()');
+
+async function hasColumn(ds: DataSource, pg: boolean, table: string, column: string) {
+  const rows = await ds.query(
+    `SELECT 1 AS x FROM information_schema.columns WHERE table_schema = ${schema(pg)} AND table_name = '${table}' AND column_name = '${column}'`,
+  );
+  return rows.length > 0;
+}
+
+/** An index or (Postgres) a constraint with this name on the table. */
+async function hasIndex(ds: DataSource, pg: boolean, table: string, name: string) {
+  const rows = pg
+    ? await ds.query(`SELECT 1 AS x FROM pg_indexes WHERE schemaname = current_schema() AND tablename = '${table}' AND indexname = '${name}'`)
+    : await ds.query(`SELECT 1 AS x FROM information_schema.statistics WHERE table_schema = DATABASE() AND table_name = '${table}' AND index_name = '${name}'`);
+  return rows.length > 0;
+}
+
+async function indexOnce(ds: DataSource, pg: boolean, name: string, table: string, cols: string) {
+  if (!(await hasIndex(ds, pg, table, name))) await ds.query(`CREATE INDEX ${name} ON ${table} (${cols})`);
+}
+
+/** Names of the unique constraints (Postgres) or unique indexes (MySQL) that cover exactly this one column. */
+async function singleColumnUniques(ds: DataSource, pg: boolean, table: string, column: string): Promise<string[]> {
+  const rows: Array<{ name: string }> = pg
+    ? await ds.query(
+      `SELECT c.conname AS name FROM pg_constraint c
+         JOIN pg_class t ON t.oid = c.conrelid JOIN pg_namespace n ON n.oid = t.relnamespace
+        WHERE n.nspname = current_schema() AND t.relname = '${table}' AND c.contype = 'u' AND array_length(c.conkey, 1) = 1
+          AND c.conkey[1] = (SELECT attnum FROM pg_attribute WHERE attrelid = t.oid AND attname = '${column}')`,
+    )
+    : await ds.query(
+      `SELECT index_name AS name FROM information_schema.statistics
+        WHERE table_schema = DATABASE() AND table_name = '${table}' AND non_unique = 0 AND index_name <> 'PRIMARY'
+        GROUP BY index_name HAVING COUNT(*) = 1 AND MAX(column_name) = '${column}'`,
+    );
+  return rows.map(r => String(r.name ?? (r as any).NAME));
+}

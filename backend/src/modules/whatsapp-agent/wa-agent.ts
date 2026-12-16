@@ -1,7 +1,7 @@
 import Anthropic from '@anthropic-ai/sdk';
 import type { AiGateway, AiResponse } from '../email-agent/ai.service';
 import { costOf } from '../email-agent/ai.service';
-import { WA_TOOLS, ToolContext, executeTool } from './wa-tools';
+import { SHOP_TOOLS, ToolContext, executeTool } from './wa-tools';
 import { historyToTurns, StoredMessage } from './wa-pure';
 import { SUMMARY_PROMPT } from './wa-prompts';
 
@@ -26,6 +26,8 @@ export interface TurnInput {
   media: TurnMedia[];
   ctx: ToolContext;
   record: (u: UsageRecord) => Promise<void>;
+  /** The assistant's tools (default: the shop's). Calls to any other tool are refused. */
+  tools?: Anthropic.Beta.Messages.BetaTool[];
 }
 
 export interface TurnResult {
@@ -64,6 +66,8 @@ export function pendingToContent(pending: StoredMessage[], media: TurnMedia[]): 
 export const VISION_MIMES = new Set(['image/jpeg', 'image/png', 'image/gif', 'image/webp', 'application/pdf']);
 
 export async function runTurn(o: TurnInput): Promise<TurnResult> {
+  const tools = o.tools ?? SHOP_TOOLS;
+  o.ctx.allowed ??= new Set(tools.map(t => t.name));
   const system: Anthropic.Beta.Messages.BetaTextBlockParam[] = [
     // Stable: cached together with the tool definitions that render before it
     { type: 'text', text: o.stableSystem, cache_control: { type: 'ephemeral' } },
@@ -87,7 +91,7 @@ export async function runTurn(o: TurnInput): Promise<TurnResult> {
       model: o.model,
       max_tokens: 16000,
       system,
-      tools: WA_TOOLS,
+      tools,
       messages,
       output_config: { effort: o.effort as 'low' | 'medium' | 'high' },
     } as any);
@@ -140,7 +144,7 @@ export async function summarise(o: {
 }): Promise<string | null> {
   const transcript = o.messages
     .filter(m => !['pending_approval', 'discarded', 'failed'].includes(m.status) && m.author !== 'system')
-    .map(m => `${m.direction === 'in' ? 'Customer' : m.author === 'staff' ? 'Team' : 'Shop'}: ${m.body ?? `[${m.kind}]`}`)
+    .map(m => `${m.direction === 'in' ? 'Customer' : m.author === 'staff' ? 'Team' : 'Business'}: ${m.body ?? `[${m.kind}]`}`)
     .join('\n')
     .slice(0, 30_000);
   if (!transcript) return null;

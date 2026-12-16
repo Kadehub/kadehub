@@ -87,7 +87,7 @@ export class WaNotifier {
   }
 
   /** KadeHub approved, rejected or suspended the number: tell the business's admins. */
-  async decided(tenantId: number, status: 'approved' | 'rejected' | 'suspended', note: string | null) {
+  async decided(tenantId: number, status: 'approved' | 'rejected' | 'suspended', note: string | null, phone: string | null = null) {
     if (!this.email) return;
     try {
       const owners = await this.db.rows(
@@ -105,6 +105,7 @@ export class WaNotifier {
           <h2 style="color:#00796B">${esc(copy[0])}</h2>
           <p>Hi ${esc(name)},</p>
           <p>${esc(copy[1])}</p>
+          ${phone ? `<p>Number: <strong>${esc(phone)}</strong></p>` : ''}
           ${note ? `<p style="background:#f8fafc;border-left:3px solid #00796B;padding:8px 12px"><strong>Note from KadeHub:</strong> ${esc(note)}</p>` : ''}
           <p style="margin-top:20px"><a href="${link}" style="background:#00796B;color:#fff;padding:10px 20px;border-radius:8px;text-decoration:none">Open WhatsApp settings</a></p>
         </div>`;
@@ -136,22 +137,28 @@ export class WaApprovalService {
     const statuses: WaApprovalStatus[] = filter === 'all' ? ['pending', 'approved', 'rejected', 'suspended'] : [filter];
     const u = this.db.userTable;
     const rows = await this.db.rows(
-      `SELECT a.tenant_id, a.phone_number_id, a.waba_id, a.display_phone, a.verified_name, a.approval_status, a.approval_note,
+      `SELECT a.id, a.tenant_id, a.label, a.assistant_type, a.phone_number_id, a.waba_id, a.display_phone, a.verified_name, a.approval_status, a.approval_note,
               a.submitted_at, a.reviewed_at, a.connected_at, a.last_error, a.ai_enabled, a.reply_mode, a.monthly_budget_usd, a.effort, a.max_replies_per_hour, a.model,
               (SELECT name FROM tenant WHERE id = a.tenant_id) AS tenant_name,
               (SELECT name FROM cod_business WHERE tenant_id = a.tenant_id ORDER BY id LIMIT 1) AS business_name,
               (SELECT email FROM ${u} WHERE tenant_id = a.tenant_id AND role = 'ADMIN' ORDER BY id LIMIT 1) AS owner_email,
               (SELECT name FROM ${u} WHERE id = a.reviewed_by) AS reviewer_name,
-              (SELECT COALESCE(SUM(cost_usd), 0) FROM wa_ai_usage WHERE tenant_id = a.tenant_id AND month = ?) AS month_cost_usd
+              (SELECT COUNT(*) FROM wa_account o WHERE o.tenant_id = a.tenant_id) AS numbers_in_business,
+              (SELECT COALESCE(SUM(cost_usd), 0) FROM wa_ai_usage WHERE account_id = a.id AND month = ?) AS month_cost_usd
          FROM wa_account a
         WHERE a.approval_status IN (${statuses.map(() => '?').join(', ')})
-        ORDER BY CASE WHEN a.approval_status = 'pending' THEN 0 ELSE 1 END, a.submitted_at DESC, a.tenant_id DESC
+        ORDER BY CASE WHEN a.approval_status = 'pending' THEN 0 ELSE 1 END, a.submitted_at DESC, a.id DESC
         LIMIT 200`,
       [colomboMonth(), ...statuses],
     );
     return rows.map(r => ({
+      id: Number(r.id),
       tenant_id: Number(r.tenant_id),
       business_name: r.business_name || r.tenant_name || `Business #${r.tenant_id}`,
+      /** The name on this number when the business has several (e.g. its class); null uses business_name. */
+      label: r.label ?? null,
+      assistant_type: (r.assistant_type === 'enquiries' ? 'enquiries' : 'shop') as 'shop' | 'enquiries',
+      numbers_in_business: Number(r.numbers_in_business ?? 1),
       tenant_name: r.tenant_name ?? null,
       owner_email: r.owner_email ?? null,
       phone_number_id: r.phone_number_id, waba_id: r.waba_id, display_phone: r.display_phone, verified_name: r.verified_name,
@@ -167,9 +174,9 @@ export class WaApprovalService {
     }));
   }
 
-  private async load(tenantId: number) {
-    const a = await this.store.account(tenantId);
-    if (!a || a.approval_status === 'none') throw new NotFoundException('No WhatsApp request for this business.');
+  private async load(accountId: number) {
+    const a = await this.store.accountById(accountId);
+    if (!a || a.approval_status === 'none') throw new NotFoundException('No WhatsApp request for this number.');
     return a;
   }
 
@@ -177,8 +184,8 @@ export class WaApprovalService {
    * Re-checks the saved details with Meta, subscribes the app to the number and makes it live, with the AI limits given
    * (any left out keep their current value). The AI stays as the owner left it (off).
    */
-  async approve(admin: Admin, tenantId: number, limits: WaAiLimits = {}) {
-    const a = await this.load(tenantId);
+  async approve(admin: Admin, accountId: number, limits: WaAiLimits = {}) {
+    const a = await this.load(accountId);
     if (a.approval_status !== 'pending' && a.approval_status !== 'suspended') {
       throw new ConflictException(`This number is ${a.approval_status}, not waiting for approval.`);
     }
@@ -191,7 +198,7 @@ export class WaApprovalService {
     const sub = info.ok ? await client.subscribe(a.waba_id) : { ok: false, error: info.error };
     if (!sub.ok) {
       const error = `Meta did not accept the saved details: ${sub.error}`;
-      await this.store.updateAccount(tenantId, { last_error: error.slice(0, 500) });
+      await this.store.updateAccount(a.id, { last_error: error.slice(0, 500) });
       throw new BadRequestException(error);
     }
     const l = limitsSql(limits);
@@ -200,62 +207,63 @@ export class WaApprovalService {
       `UPDATE wa_account SET approval_status = 'approved', approval_note = NULL, reviewed_by = ?, reviewed_at = ?, connected_at = ?, last_error = NULL,
               display_phone = COALESCE(?, display_phone), verified_name = COALESCE(?, verified_name),
               ${l.sets.map(x => `${x}, `).join('')}updated_at = ?
-        WHERE tenant_id = ? AND approval_status = ? AND phone_number_id = ?`,
-      [admin.sub, now, now, info.display_phone ?? null, info.verified_name ?? null, ...l.params, now, tenantId, a.approval_status, a.phone_number_id],
+        WHERE id = ? AND approval_status = ? AND phone_number_id = ?`,
+      [admin.sub, now, now, info.display_phone ?? null, info.verified_name ?? null, ...l.params, now, a.id, a.approval_status, a.phone_number_id],
     );
     if (!won) throw new ConflictException('This request changed while you were reviewing it. Reload and check it again.');
-    await this.audit(admin, 'whatsapp.approve', tenantId, { phone: info.display_phone ?? a.display_phone, ...l.applied, from: a.approval_status });
-    void this.notifier?.decided(tenantId, 'approved', null);
+    await this.audit(admin, 'whatsapp.approve', a, { phone: info.display_phone ?? a.display_phone, ...l.applied, from: a.approval_status });
+    void this.notifier?.decided(a.tenant_id, 'approved', null, info.display_phone ?? a.display_phone);
     return { ok: true };
   }
 
-  async reject(admin: Admin, tenantId: number, note: string) {
-    const a = await this.load(tenantId);
+  async reject(admin: Admin, accountId: number, note: string) {
+    const a = await this.load(accountId);
     if (a.approval_status !== 'pending') throw new ConflictException(`This number is ${a.approval_status}; only a waiting request can be rejected.`);
     const reason = note.trim().slice(0, 500);
     if (!reason) throw new BadRequestException('Give a reason. The business owner sees it.');
     const won = await this.db.exec(
       `UPDATE wa_account SET approval_status = 'rejected', approval_note = ?, reviewed_by = ?, reviewed_at = ?, ai_enabled = ${this.db.pg ? 'FALSE' : '0'}, updated_at = ?
-        WHERE tenant_id = ? AND approval_status = 'pending' AND phone_number_id = ?`,
-      [reason, admin.sub, new Date(), new Date(), tenantId, a.phone_number_id],
+        WHERE id = ? AND approval_status = 'pending' AND phone_number_id = ?`,
+      [reason, admin.sub, new Date(), new Date(), a.id, a.phone_number_id],
     );
     if (!won) throw new ConflictException('This request changed while you were reviewing it. Reload and check it again.');
-    await this.audit(admin, 'whatsapp.reject', tenantId, { phone: a.display_phone, reason });
-    void this.notifier?.decided(tenantId, 'rejected', reason);
+    await this.audit(admin, 'whatsapp.reject', a, { phone: a.display_phone, reason });
+    void this.notifier?.decided(a.tenant_id, 'rejected', reason, a.display_phone);
     return { ok: true };
   }
 
   /** Stops a live number: the webhook ignores it, nothing is sent and the AI is switched off. Approve again to resume. */
-  async suspend(admin: Admin, tenantId: number, note: string) {
-    const a = await this.load(tenantId);
+  async suspend(admin: Admin, accountId: number, note: string) {
+    const a = await this.load(accountId);
     if (a.approval_status !== 'approved') throw new ConflictException(`This number is ${a.approval_status}; only an approved number can be suspended.`);
     const reason = note.trim().slice(0, 500);
     if (!reason) throw new BadRequestException('Give a reason. The business owner sees it.');
     const won = await this.db.exec(
       `UPDATE wa_account SET approval_status = 'suspended', approval_note = ?, reviewed_by = ?, reviewed_at = ?, ai_enabled = ${this.db.pg ? 'FALSE' : '0'}, updated_at = ?
-        WHERE tenant_id = ? AND approval_status = 'approved'`,
-      [reason, admin.sub, new Date(), new Date(), tenantId],
+        WHERE id = ? AND approval_status = 'approved'`,
+      [reason, admin.sub, new Date(), new Date(), a.id],
     );
     if (!won) throw new ConflictException('This number changed while you were reviewing it. Reload and check it again.');
-    await this.audit(admin, 'whatsapp.suspend', tenantId, { phone: a.display_phone, reason });
-    void this.notifier?.decided(tenantId, 'suspended', reason);
+    await this.audit(admin, 'whatsapp.suspend', a, { phone: a.display_phone, reason });
+    void this.notifier?.decided(a.tenant_id, 'suspended', reason, a.display_phone);
     return { ok: true };
   }
 
-  /** Changes the business's AI limits: monthly budget, answer quality and replies per chat per hour. */
-  async setAiLimits(admin: Admin, tenantId: number, limits: WaAiLimits) {
-    await this.load(tenantId);
+  /** Changes one number's AI limits: model, monthly budget, answer quality and replies per chat per hour. */
+  async setAiLimits(admin: Admin, accountId: number, limits: WaAiLimits) {
+    const a = await this.load(accountId);
     const l = limitsSql(limits);
     if (!l.sets.length) throw new BadRequestException('Nothing to change.');
-    await this.db.exec(`UPDATE wa_account SET ${l.sets.join(', ')}, updated_at = ? WHERE tenant_id = ?`, [...l.params, new Date(), tenantId]);
-    await this.audit(admin, 'whatsapp.ai_limits', tenantId, l.applied);
+    await this.db.exec(`UPDATE wa_account SET ${l.sets.join(', ')}, updated_at = ? WHERE id = ?`, [...l.params, new Date(), a.id]);
+    await this.audit(admin, 'whatsapp.ai_limits', a, l.applied);
     return { ok: true, ...l.applied };
   }
 
-  /** Same table and shape as the super admin activity log (SuperAdminOpsService.audit). */
-  private async audit(admin: Admin, action: string, tenantId: number, details: Record<string, unknown>) {
+  /** Same table and shape as the super admin activity log (SuperAdminOpsService.audit). entity_id is the number (wa_account) id. */
+  private async audit(admin: Admin, action: string, a: { id: number; tenant_id: number }, details: Record<string, unknown>) {
     await this.db.insert('audit_log', {
-      tenant_id: admin.tenant_id, user_id: admin.sub, action, entity: 'whatsapp', entity_id: tenantId, details: JSON.stringify(details),
+      tenant_id: admin.tenant_id, user_id: admin.sub, action, entity: 'whatsapp', entity_id: a.id,
+      details: JSON.stringify({ business_tenant_id: a.tenant_id, ...details }),
     }).catch(() => undefined);
   }
 }

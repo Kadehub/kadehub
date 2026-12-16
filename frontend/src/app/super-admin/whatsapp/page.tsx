@@ -9,9 +9,16 @@ import { errMsg, inputCls } from '../../../components/super-admin/bits';
 type Status = 'pending' | 'approved' | 'rejected' | 'suspended';
 type Filter = Status | 'all';
 
+/** One WhatsApp number. A business can have several (e.g. its shop and its classes); each is approved and billed on its own. */
 interface WaRequest {
+  /** The number's id: every action below uses it. */
+  id: number;
   tenant_id: number;
   business_name: string;
+  /** The business name on this number, when it differs from business_name. */
+  label: string | null;
+  assistant_type: 'shop' | 'enquiries';
+  numbers_in_business: number;
   tenant_name: string | null;
   owner_email: string | null;
   phone_number_id: string | null;
@@ -53,6 +60,7 @@ const PILL: Record<Status, { bg: string; fg: string; label: string }> = {
   rejected: { bg: '#FFF0F0', fg: '#C92A2A', label: 'rejected' },
   suspended: { bg: '#F1F5F9', fg: '#475569', label: 'suspended' },
 };
+const TYPE_LABEL: Record<WaRequest['assistant_type'], string> = { shop: 'Shop (COD orders)', enquiries: 'Class / enquiries' };
 const when = (d: string | null) => (d ? new Date(d).toLocaleString('en-LK', { dateStyle: 'medium', timeStyle: 'short' }) : '—');
 
 /** KadeHub reviews every COD business's WhatsApp number here before the AI assistant can use it. */
@@ -96,16 +104,16 @@ export default function WhatsAppApprovalsPage() {
     if ((kind === 'reject' || kind === 'suspend') && !note.trim()) return;
     setBusy(true);
     try {
-      const path = `/super-admin/whatsapp/${row.tenant_id}/${kind}`;
+      const path = `/super-admin/whatsapp/${row.id}/${kind}`;
       if (kind === 'approve' || kind === 'ai-limits') {
         await api.post(path, { monthly_budget_usd: Number(budget) || 0, effort, model, max_replies_per_hour: Math.max(1, Math.trunc(Number(maxReplies) || 1)) });
       }
       else await api.post(path, { note: note.trim() });
       toast.success({
-        approve: `${row.business_name} is live on WhatsApp`,
+        approve: `${row.label || row.business_name} is live on WhatsApp`,
         'ai-limits': 'AI settings saved',
         reject: 'Request rejected. The owner sees your reason.',
-        suspend: `${row.business_name} is suspended`,
+        suspend: `${row.label || row.business_name} is suspended`,
       }[kind]);
       setAction(null);
       await load();
@@ -128,7 +136,7 @@ export default function WhatsAppApprovalsPage() {
       <div className="flex items-center justify-between flex-wrap gap-3">
         <div>
           <h2 className="text-xl font-bold text-ink-900">WhatsApp Approvals</h2>
-          <p className="text-sm text-ink-400 mt-0.5">COD businesses connect their own WhatsApp number. Nothing goes live until you approve it.</p>
+          <p className="text-sm text-ink-400 mt-0.5">COD businesses connect their own WhatsApp numbers, one card per number. Nothing goes live until you approve it.</p>
         </div>
         <div className="flex gap-1 p-1 rounded-xl bg-white border border-ink-200 overflow-x-auto">
           {([['pending', 'Waiting'], ['approved', 'Live'], ['rejected', 'Rejected'], ['suspended', 'Suspended'], ['all', 'All']] as [Filter, string][]).map(([key, label]) => (
@@ -153,19 +161,23 @@ export default function WhatsAppApprovalsPage() {
           {rows.map(r => {
             const pill = PILL[r.status];
             return (
-              <div key={r.tenant_id} className="kh-card p-5 flex flex-col md:flex-row gap-4">
+              <div key={r.id} className="kh-card p-5 flex flex-col md:flex-row gap-4">
                 <div className="flex-1 min-w-0">
                   <div className="flex items-start justify-between gap-2">
                     <div className="min-w-0">
-                      <p className="font-bold text-ink-900 truncate">{r.business_name}</p>
+                      <p className="font-bold text-ink-900 truncate">
+                        {r.label && r.label !== r.business_name ? `${r.label} · ${r.business_name}` : r.business_name}
+                      </p>
                       <p className="text-xs text-ink-400 truncate">
                         Tenant #{r.tenant_id}{r.tenant_name && r.tenant_name !== r.business_name ? ` · ${r.tenant_name}` : ''}{r.owner_email ? ` · ${r.owner_email}` : ''}
+                        {r.numbers_in_business > 1 ? ` · ${r.numbers_in_business} WhatsApp numbers` : ''}
                       </p>
                     </div>
                     <span className="px-2.5 py-1 rounded-full text-xs font-semibold whitespace-nowrap" style={{ background: pill.bg, color: pill.fg }}>{pill.label}</span>
                   </div>
                   <div className="mt-3 grid grid-cols-1 sm:grid-cols-2 gap-x-4 gap-y-1 text-xs text-ink-600">
                     <p>Number: <span className="font-semibold">{r.display_phone || '—'}</span></p>
+                    <p>Assistant: <span className="font-semibold">{TYPE_LABEL[r.assistant_type]}</span></p>
                     <p>Meta verified name: <span className="font-semibold">{r.verified_name || '—'}</span></p>
                     <p>Phone number ID: <span className="font-mono">{r.phone_number_id || '—'}</span></p>
                     <p>WhatsApp Business Account ID: <span className="font-mono">{r.waba_id || '—'}</span></p>
@@ -184,7 +196,7 @@ export default function WhatsAppApprovalsPage() {
                   </div>
                   {r.status === 'pending' && (
                     <p className="mt-3 text-xs text-ink-400">
-                      Check that the Meta verified name matches this business and the number looks right. The details were already checked with Meta when the owner sent them.
+                      Check that the Meta verified name matches this business (or the name on this number) and the number looks right. The details were already checked with Meta when the owner sent them.
                     </p>
                   )}
                 </div>

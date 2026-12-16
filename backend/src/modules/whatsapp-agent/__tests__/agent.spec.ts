@@ -1,4 +1,4 @@
-import { WA_TOOLS, ToolContext, executeTool, searchCatalogue } from '../wa-tools';
+import { ENQUIRY_TOOLS, SHOP_TOOLS, WA_TOOLS, ToolContext, executeTool, searchCatalogue } from '../wa-tools';
 import { runTurn } from '../wa-agent';
 import { CatalogueItem, StoredMessage } from '../wa-pure';
 import type { AiGateway } from '../../email-agent/ai.service';
@@ -87,6 +87,39 @@ describe('tools', () => {
   });
 });
 
+describe('class and enquiries assistant', () => {
+  const enquiryCtx = () => ctx({ allowed: new Set(ENQUIRY_TOOLS.map(t => t.name)), catalogue: async () => [] });
+
+  it('gets no catalogue, cart or order tools, and the shop never gets save_enquiry', () => {
+    expect(ENQUIRY_TOOLS.map(t => t.name).sort()).toEqual(['escalate_to_human', 'remember_customer', 'save_enquiry']);
+    expect(SHOP_TOOLS.map(t => t.name)).not.toContain('save_enquiry');
+    expect(SHOP_TOOLS.length + 1).toBe(WA_TOOLS.length);
+  });
+
+  it('refuses a tool it was not given, even if the model asks for it', async () => {
+    const c = enquiryCtx();
+    const r = await run(c, 'cart_add', { item_id: 1, quantity: 1 });
+    expect(r.json.error).toMatch(/Unknown tool/);
+    expect(c.cart).toEqual([]);
+    expect((await run(ctx(), 'save_enquiry', { student_name: 'x', grade: null, class_wanted: null, contact_phone: null, notes: null })).isError).toBe(true);
+  });
+
+  it('saves an enquiry bit by bit on the chat and tells the team', async () => {
+    const c = enquiryCtx();
+    expect((await run(c, 'save_enquiry', { student_name: null, grade: ' ', class_wanted: null, contact_phone: null, notes: null })).isError).toBe(true);
+    const first = await run(c, 'save_enquiry', { student_name: 'Kavindu Perera', grade: null, class_wanted: null, contact_phone: null, notes: null });
+    expect(first.json.still_missing).toEqual(['grade', 'class wanted']);
+    const second = await run(c, 'save_enquiry', { student_name: null, grade: 'Grade 10', class_wanted: 'Maths', contact_phone: null, notes: 'Saturday' });
+    expect(second.json.still_missing).toEqual([]);
+    expect(c.memory).toEqual({ Student: 'Kavindu Perera', 'Grade / level': 'Grade 10', 'Class wanted': 'Maths', 'Enquiry notes': 'Saturday' });
+    expect(c.dirty.memory).toBe(true);
+    expect(c.enquiry?.summary).toBe('New class enquiry: Kavindu Perera, Grade 10, Maths. Please contact them to confirm.');
+    // Enrolling stays with the team
+    expect(c.escalation).toBeNull();
+    expect(c.submitted).toBeNull();
+  });
+});
+
 describe('agent loop', () => {
   const pending: StoredMessage[] = [{ id: 10, direction: 'in', author: 'customer', kind: 'text', body: '10 black pens please', status: 'received' }];
   const usage = { input_tokens: 100, output_tokens: 20 };
@@ -102,6 +135,14 @@ describe('agent loop', () => {
   const base = (g: AiGateway, c: ToolContext) => ({
     gateway: g, model: 'claude-opus-5-5', effort: 'medium', stableSystem: 'RULES', dynamicSystem: 'CHAT', history: [], pending, media: [], ctx: c,
     record: async () => undefined,
+  });
+
+  it('offers only the tools it is given', async () => {
+    const g = gateway([{ model: 'm', stop_reason: 'end_turn', usage, content: [{ type: 'text', text: 'Saturday 8-12 👍' }] }]);
+    const c = ctx();
+    await runTurn({ ...base(g, c), tools: ENQUIRY_TOOLS });
+    expect(g.requests[0].tools.map((t: any) => t.name).sort()).toEqual(['escalate_to_human', 'remember_customer', 'save_enquiry']);
+    expect([...c.allowed!].sort()).toEqual(['escalate_to_human', 'remember_customer', 'save_enquiry']);
   });
 
   it('runs tools, sends all results in one user turn, and returns the final text', async () => {

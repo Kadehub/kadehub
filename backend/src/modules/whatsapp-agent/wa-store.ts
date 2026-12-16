@@ -3,12 +3,18 @@ import { EaDb, Sql } from '../email-agent/ea-db';
 import { CartLine, CatalogueItem, Delivery, StoredMessage, parseJsonSafe } from './wa-pure';
 import { phoneKey } from '../cod/cod-orders-calc';
 import { newVerifyToken } from './wa-secrets';
+import { WA_ASSISTANT_TYPES, WaAssistantType } from '../../database/migrations-whatsapp-agent';
+
+/** How many WhatsApp numbers one business can add (each is approved and billed by KadeHub separately). */
+export const MAX_NUMBERS_PER_TENANT = Number(process.env.WA_MAX_NUMBERS || 5);
 
 /** Pg returns booleans, MySQL 0/1. */
 export const bool = (v: unknown) => v === true || v === 1 || v === '1' || v === 't';
 
 export interface WaAccount {
   id: number; tenant_id: number;
+  /** The business name on this number; null uses the COD business name. */
+  label: string | null; assistant_type: WaAssistantType;
   phone_number_id: string | null; waba_id: string | null; display_phone: string | null; verified_name: string | null;
   access_token_enc: string | null; app_secret_enc: string | null; verify_token: string;
   connected_at: Date | null; last_error: string | null;
@@ -29,7 +35,7 @@ export const isLive = (a: Pick<WaAccount, 'approval_status' | 'phone_number_id' 
   !!a && a.approval_status === 'approved' && !!a.phone_number_id && !!a.access_token_enc;
 
 export interface WaChat {
-  id: number; tenant_id: number; wa_id: string; profile_name: string | null; customer_name: string | null;
+  id: number; tenant_id: number; account_id: number; wa_id: string; profile_name: string | null; customer_name: string | null;
   handler: 'ai' | 'human'; cart: CartLine[]; delivery: Delivery; memory: Record<string, string>; summary: string | null;
   answered_upto_id: number; summarized_upto_id: number; last_inbound_at: Date | null; last_message_at: Date | null; last_message_preview: string | null;
   unread_count: number; needs_attention: boolean; attention_reason: string | null;
@@ -40,7 +46,7 @@ export interface WaMessageRow extends StoredMessage {
   wa_message_id: string | null; error: string | null; sent_by_user_id: number | null; created_at: Date;
 }
 
-const ACCOUNT_COLS = `id, tenant_id, phone_number_id, waba_id, display_phone, verified_name, access_token_enc, app_secret_enc, verify_token,
+const ACCOUNT_COLS = `id, tenant_id, label, assistant_type, phone_number_id, waba_id, display_phone, verified_name, access_token_enc, app_secret_enc, verify_token,
   connected_at, last_error, ai_enabled, reply_mode, business_notes, ai_instructions, languages, first_language, delivery_charge,
   model, effort, monthly_budget_usd, max_replies_per_hour, budget_alerted_month,
   approval_status, approval_note, submitted_at, reviewed_by, reviewed_at, budget_cap_usd`;
@@ -49,6 +55,8 @@ function toAccount(r: any): WaAccount {
   return {
     ...r,
     id: Number(r.id), tenant_id: Number(r.tenant_id),
+    label: r.label ? String(r.label) : null,
+    assistant_type: (WA_ASSISTANT_TYPES as readonly string[]).includes(r.assistant_type) ? r.assistant_type : 'shop',
     ai_enabled: bool(r.ai_enabled),
     reply_mode: r.reply_mode === 'auto' ? 'auto' : 'approve',
     business_notes: r.business_notes ?? '', ai_instructions: r.ai_instructions ?? '',
@@ -65,7 +73,7 @@ function toAccount(r: any): WaAccount {
 function toChat(r: any): WaChat {
   return {
     ...r,
-    id: Number(r.id), tenant_id: Number(r.tenant_id),
+    id: Number(r.id), tenant_id: Number(r.tenant_id), account_id: Number(r.account_id ?? 0),
     handler: r.handler === 'human' ? 'human' : 'ai',
     cart: parseJsonSafe<CartLine[]>(r.cart, []),
     delivery: parseJsonSafe<Delivery>(r.delivery, {}),
@@ -81,23 +89,49 @@ export const toMessage = (r: any): WaMessageRow => ({ ...r, id: Number(r.id), ch
 
 const CATALOGUE_LIMIT = 5000;
 
-/** Every query the WhatsApp assistant runs. Tenant id is part of every lookup. */
+/** Every query the WhatsApp assistant runs. Lookups that start from a request carry the tenant id. */
 @Injectable()
 export class WaStore {
   constructor(readonly db: EaDb) {}
 
-  // ── accounts ──
-  async account(tenantId: number, sql: Sql = this.db): Promise<WaAccount | null> {
-    const [r] = await sql.rows(`SELECT ${ACCOUNT_COLS} FROM wa_account WHERE tenant_id = ?`, [tenantId]);
+  // ── accounts (one per WhatsApp number) ──
+
+  /** A number by its id, for work that already knows the account (jobs, webhooks). */
+  async accountById(accountId: number, sql: Sql = this.db): Promise<WaAccount | null> {
+    const [r] = await sql.rows(`SELECT ${ACCOUNT_COLS} FROM wa_account WHERE id = ?`, [accountId]);
     return r ? toAccount(r) : null;
   }
 
-  /** The tenant's row, created on first use (AI off, approve mode). */
+  /** One of this tenant's numbers, or null if the id belongs to someone else. */
+  async accountFor(tenantId: number, accountId: number): Promise<WaAccount | null> {
+    const [r] = await this.db.rows(`SELECT ${ACCOUNT_COLS} FROM wa_account WHERE id = ? AND tenant_id = ?`, [accountId, tenantId]);
+    return r ? toAccount(r) : null;
+  }
+
+  /** The tenant's numbers, oldest first (the first is the one older screens show). */
+  async accounts(tenantId: number): Promise<WaAccount[]> {
+    const rows = await this.db.rows(`SELECT ${ACCOUNT_COLS} FROM wa_account WHERE tenant_id = ? ORDER BY id`, [tenantId]);
+    return rows.map(toAccount);
+  }
+
+  /** The tenant's first number, created on first use (AI off, approve mode, shop assistant). */
   async ensureAccount(tenantId: number): Promise<WaAccount> {
-    const existing = await this.account(tenantId);
-    if (existing) return existing;
-    await this.db.insertIgnore('wa_account', { tenant_id: tenantId, verify_token: newVerifyToken(), delivery_charge: 350 }, 'tenant_id');
-    return (await this.account(tenantId))!;
+    const [first] = await this.accounts(tenantId);
+    if (first) return first;
+    // Two first visits at once could both insert; keep the older row and remove the other
+    await this.createAccount(tenantId, {});
+    const all = await this.accounts(tenantId);
+    for (const extra of all.slice(1)) {
+      if (!extra.phone_number_id) await this.db.exec('DELETE FROM wa_account WHERE id = ? AND phone_number_id IS NULL', [extra.id]);
+    }
+    return all[0];
+  }
+
+  async createAccount(tenantId: number, o: { label?: string | null; assistant_type?: WaAssistantType }): Promise<number> {
+    return this.db.insert('wa_account', {
+      tenant_id: tenantId, verify_token: newVerifyToken(), delivery_charge: 350,
+      label: o.label?.trim().slice(0, 100) || null, assistant_type: o.assistant_type ?? 'shop',
+    });
   }
 
   async accountByPhoneNumberId(phoneNumberId: string): Promise<WaAccount | null> {
@@ -111,12 +145,12 @@ export class WaStore {
     return rows.length > 0;
   }
 
-  async updateAccount(tenantId: number, patch: Record<string, unknown>) {
+  async updateAccount(accountId: number, patch: Record<string, unknown>) {
     const keys = Object.keys(patch);
     if (!keys.length) return;
     await this.db.exec(
-      `UPDATE wa_account SET ${keys.map(k => `${k} = ?`).join(', ')}, updated_at = ? WHERE tenant_id = ?`,
-      [...keys.map(k => patch[k]), new Date(), tenantId],
+      `UPDATE wa_account SET ${keys.map(k => `${k} = ?`).join(', ')}, updated_at = ? WHERE id = ?`,
+      [...keys.map(k => patch[k]), new Date(), accountId],
     );
   }
 
@@ -131,9 +165,12 @@ export class WaStore {
     return r ? toChat(r) : null;
   }
 
-  async upsertChat(tenantId: number, waId: string, profileName: string | null): Promise<WaChat> {
-    await this.db.insertIgnore('wa_chat', { tenant_id: tenantId, wa_id: waId, profile_name: profileName?.slice(0, 200) ?? null }, 'tenant_id, wa_id');
-    const [r] = await this.db.rows('SELECT * FROM wa_chat WHERE tenant_id = ? AND wa_id = ?', [tenantId, waId]);
+  /** The customer's chat with this number (writing to two of the business's numbers makes two chats). */
+  async upsertChat(account: Pick<WaAccount, 'id' | 'tenant_id'>, waId: string, profileName: string | null): Promise<WaChat> {
+    await this.db.insertIgnore('wa_chat', {
+      tenant_id: account.tenant_id, account_id: account.id, wa_id: waId, profile_name: profileName?.slice(0, 200) ?? null,
+    }, 'account_id, wa_id');
+    const [r] = await this.db.rows('SELECT * FROM wa_chat WHERE account_id = ? AND wa_id = ?', [account.id, waId]);
     if (profileName && r.profile_name !== profileName) {
       await this.db.exec('UPDATE wa_chat SET profile_name = ? WHERE id = ?', [profileName.slice(0, 200), r.id]);
     }

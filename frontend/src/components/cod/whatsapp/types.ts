@@ -4,6 +4,29 @@
 export type WaApprovalStatus = 'none' | 'pending' | 'approved' | 'rejected' | 'suspended';
 export interface WaApproval { status: WaApprovalStatus; note: string | null; submitted_at: string | null; reviewed_at: string | null }
 
+/** shop: takes COD orders from the catalogue. enquiries: a class or service; answers questions and collects joining details. */
+export type WaAssistantType = 'shop' | 'enquiries';
+
+/** One of the business's WhatsApp numbers; each has its own assistant, settings, budget and approval. */
+export interface WaNumber {
+  id: number;
+  /** The business name on this number; null uses the COD business name. */
+  label: string | null;
+  assistant_type: WaAssistantType;
+  display_phone: string | null;
+  verified_name: string | null;
+  connected: boolean;
+  approval: WaApproval;
+  ai_enabled: boolean;
+  reply_mode: 'approve' | 'auto';
+  last_error: string | null;
+}
+
+/** What to call a number in lists: its label, then Meta's name, then the phone. */
+export function numberName(n: Pick<WaNumber, 'label' | 'verified_name' | 'display_phone'> | undefined, fallback: string): string {
+  return n?.label || n?.verified_name || n?.display_phone || fallback;
+}
+
 export interface WaOverview {
   /** Approved by KadeHub and connected: messages are received and sent. */
   connected: boolean;
@@ -15,10 +38,14 @@ export interface WaOverview {
   reply_mode: 'approve' | 'auto';
   ai_available: boolean;
   counts: { attention: number; pending_replies: number; pending_orders: number; unread: number };
+  /** Oldest first. The fields above describe the most advanced one (live first). */
+  numbers: WaNumber[];
+  max_numbers: number;
 }
 
 export interface WaChatSummary {
   id: number;
+  account_id: number;
   wa_id: string;
   name: string | null;
   handler: 'ai' | 'human';
@@ -49,6 +76,8 @@ export interface WaDelivery { name?: string; address?: string; city?: string; ph
 
 export interface WaChatDetail {
   id: number;
+  account_id: number;
+  assistant_type: WaAssistantType;
   wa_id: string;
   name: string | null;
   profile_name: string | null;
@@ -82,6 +111,8 @@ export interface WaOrderRequest {
 }
 
 export interface WaSettingsView {
+  /** default_label: the COD business name, used when label is empty. */
+  number: { id: number; label: string | null; assistant_type: WaAssistantType; default_label: string };
   connection: {
     connected: boolean;
     approval: WaApproval;

@@ -1,5 +1,6 @@
 import {
-  Body, CanActivate, Controller, ExecutionContext, ForbiddenException, Get, Headers, HttpCode, Injectable, Logger, Param, ParseIntPipe, Post, Put, Query,
+  BadRequestException, Body, CanActivate, Controller, Delete, ExecutionContext, ForbiddenException, Get, Headers, HttpCode, Injectable, Logger, Param,
+  ParseIntPipe, Post, Put, Query,
   Req, Res, UnauthorizedException, UseGuards, UsePipes, ValidationPipe,
 } from '@nestjs/common';
 import { EaDb } from '../email-agent/ea-db';
@@ -19,7 +20,7 @@ import { WaEngine } from './wa-engine.service';
 import { WaAdminService } from './wa-admin.service';
 import { WaOrdersService } from './wa-orders.service';
 import { ApprovalFilter, WaApprovalService } from './wa-approval.service';
-import { WA_MODELS } from '../../database/migrations-whatsapp-agent';
+import { WA_ASSISTANT_TYPES, WA_MODELS, WaAssistantType } from '../../database/migrations-whatsapp-agent';
 
 /** Meta's webhook. Public; every POST must be signed with the seller's own app secret. */
 @Controller('whatsapp/webhook')
@@ -60,7 +61,17 @@ export class WaWebhookController {
   }
 }
 
+/** ?account=<id>: which of the business's numbers; left out, the first one. */
+function accountParam(raw?: string): number | undefined {
+  if (raw === undefined || raw === '') return undefined;
+  const id = Number(raw);
+  if (!Number.isInteger(id) || id < 1) throw new BadRequestException('account must be a number id');
+  return id;
+}
+
 class SettingsDto {
+  @IsOptional() @IsString() @MaxLength(100) label?: string;
+  @IsOptional() @IsIn([...WA_ASSISTANT_TYPES]) assistant_type?: WaAssistantType;
   @IsOptional() @IsBoolean() ai_enabled?: boolean;
   @IsOptional() @IsIn(['approve', 'auto']) reply_mode?: 'approve' | 'auto';
   @IsOptional() @IsString() @MaxLength(6000) business_notes?: string;
@@ -76,6 +87,11 @@ class ConnectDto {
   /** Empty keeps the saved one. */
   @IsString() @MaxLength(1000) access_token: string;
   @IsString() @MaxLength(200) app_secret: string;
+}
+
+class AddNumberDto {
+  @IsOptional() @IsString() @MaxLength(100) label?: string;
+  @IsIn([...WA_ASSISTANT_TYPES]) assistant_type: WaAssistantType;
 }
 
 class ReplyDto {
@@ -103,7 +119,9 @@ export class WaDashboardController {
   @Get('overview') overview(@CurrentUser() u: any) { return this.admin.overview(u.tenant_id); }
 
   // Inbox
-  @Get('chats') chats(@CurrentUser() u: any, @Query('filter') filter = 'all', @Query('q') q = '') { return this.admin.chats(u.tenant_id, filter, q); }
+  @Get('chats') chats(@CurrentUser() u: any, @Query('filter') filter = 'all', @Query('q') q = '', @Query('account') account?: string) {
+    return this.admin.chats(u.tenant_id, filter, q, accountParam(account));
+  }
   @Get('chats/:id') chat(@CurrentUser() u: any, @Param('id', ParseIntPipe) id: number) { return this.admin.chat(u.tenant_id, id); }
   @Post('chats/:id/reply') reply(@CurrentUser() u: any, @Param('id', ParseIntPipe) id: number, @Body() b: ReplyDto) { return this.admin.staffReply(u, id, b.body); }
   @Post('chats/:id/handler') handler(@CurrentUser() u: any, @Param('id', ParseIntPipe) id: number, @Body() b: HandlerDto) { return this.admin.setHandler(u.tenant_id, id, b.handler); }
@@ -117,11 +135,23 @@ export class WaDashboardController {
   @Post('orders/:id/approve') @CodCap('orders_create') approveOrder(@CurrentUser() u: any, @Param('id', ParseIntPipe) id: number) { return this.orders.approve(u, id); }
   @Post('orders/:id/reject') @CodCap('orders_create') rejectOrder(@CurrentUser() u: any, @Param('id', ParseIntPipe) id: number, @Body() b: RejectDto) { return this.orders.reject(u, id, b.reason); }
 
-  // Settings and connection: the owner only
-  @Get('settings') @CodCap('whatsapp_settings') settings(@CurrentUser() u: any) { return this.admin.settings(u.tenant_id); }
-  @Put('settings') @CodCap('whatsapp_settings') saveSettings(@CurrentUser() u: any, @Body() b: SettingsDto) { return this.admin.saveSettings(u.tenant_id, b); }
-  @Post('connect') @CodCap('whatsapp_settings') connect(@CurrentUser() u: any, @Body() b: ConnectDto) { return this.admin.connect(u.tenant_id, b); }
-  @Post('disconnect') @CodCap('whatsapp_settings') disconnect(@CurrentUser() u: any) { return this.admin.disconnect(u.tenant_id); }
+  // Settings, connection and numbers: the owner only. ?account=<id> picks the number.
+  @Get('settings') @CodCap('whatsapp_settings') settings(@CurrentUser() u: any, @Query('account') account?: string) {
+    return this.admin.settings(u.tenant_id, accountParam(account));
+  }
+  @Put('settings') @CodCap('whatsapp_settings') saveSettings(@CurrentUser() u: any, @Body() b: SettingsDto, @Query('account') account?: string) {
+    return this.admin.saveSettings(u.tenant_id, b, accountParam(account));
+  }
+  @Post('connect') @CodCap('whatsapp_settings') connect(@CurrentUser() u: any, @Body() b: ConnectDto, @Query('account') account?: string) {
+    return this.admin.connect(u.tenant_id, b, accountParam(account));
+  }
+  @Post('disconnect') @CodCap('whatsapp_settings') disconnect(@CurrentUser() u: any, @Query('account') account?: string) {
+    return this.admin.disconnect(u.tenant_id, accountParam(account));
+  }
+  @Post('numbers') @CodCap('whatsapp_settings') addNumber(@CurrentUser() u: any, @Body() b: AddNumberDto) { return this.admin.addNumber(u.tenant_id, b); }
+  @Delete('numbers/:id') @CodCap('whatsapp_settings') removeNumber(@CurrentUser() u: any, @Param('id', ParseIntPipe) id: number) {
+    return this.admin.removeNumber(u.tenant_id, id);
+  }
 }
 
 /** Super admins only, re-checked against the database (a disabled or demoted admin's token stops working). */
@@ -149,7 +179,7 @@ class NoteDto {
   @IsString() @IsNotEmpty() @MaxLength(500) note: string;
 }
 
-/** KadeHub's review queue: every business's WhatsApp number is approved here before it goes live. */
+/** KadeHub's review queue: every WhatsApp number (a business can have several) is approved here before it goes live. :id is the number's id. */
 @Controller('super-admin/whatsapp')
 @UseGuards(JwtAuthGuard, WaSuperAdminGuard)
 @UsePipes(new ValidationPipe({ whitelist: true, transform: true }))
@@ -161,8 +191,8 @@ export class WaSuperAdminController {
     return this.approvals.list(filter);
   }
   @Get('pending-count') pendingCount() { return this.approvals.pendingCount(); }
-  @Post(':tenantId/approve') approve(@CurrentUser() u: any, @Param('tenantId', ParseIntPipe) id: number, @Body() b: AiLimitsDto) { return this.approvals.approve(u, id, b); }
-  @Post(':tenantId/reject') reject(@CurrentUser() u: any, @Param('tenantId', ParseIntPipe) id: number, @Body() b: NoteDto) { return this.approvals.reject(u, id, b.note); }
-  @Post(':tenantId/suspend') suspend(@CurrentUser() u: any, @Param('tenantId', ParseIntPipe) id: number, @Body() b: NoteDto) { return this.approvals.suspend(u, id, b.note); }
-  @Post(':tenantId/ai-limits') aiLimits(@CurrentUser() u: any, @Param('tenantId', ParseIntPipe) id: number, @Body() b: AiLimitsDto) { return this.approvals.setAiLimits(u, id, b); }
+  @Post(':id/approve') approve(@CurrentUser() u: any, @Param('id', ParseIntPipe) id: number, @Body() b: AiLimitsDto) { return this.approvals.approve(u, id, b); }
+  @Post(':id/reject') reject(@CurrentUser() u: any, @Param('id', ParseIntPipe) id: number, @Body() b: NoteDto) { return this.approvals.reject(u, id, b.note); }
+  @Post(':id/suspend') suspend(@CurrentUser() u: any, @Param('id', ParseIntPipe) id: number, @Body() b: NoteDto) { return this.approvals.suspend(u, id, b.note); }
+  @Post(':id/ai-limits') aiLimits(@CurrentUser() u: any, @Param('id', ParseIntPipe) id: number, @Body() b: AiLimitsDto) { return this.approvals.setAiLimits(u, id, b); }
 }

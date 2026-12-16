@@ -174,4 +174,26 @@ describe('orders and prompts', () => {
     expect(dynamic).toContain('+94771234567');
     expect(dynamic).toContain('first reply');
   });
+  it('gives a class number its own rules and facts, without the shop\'s', () => {
+    const stable = stableSystemPrompt({
+      assistant_type: 'enquiries', name: 'Bright Classes', business_type: 'general', city: '', tagline: '', phone: '', delivery_charge: 350,
+      business_notes: 'Grade 10 maths, Saturdays 8-12. Fee Rs. 2,500.', ai_instructions: '', languages: ['si', 'en'], first_language: 'si',
+    });
+    expect(stable).toContain('Bright Classes');
+    expect(stable).toContain('Saturdays 8-12');
+    expect(stable).toContain('save_enquiry');
+    expect(stable).not.toMatch(/Cash on Delivery|Delivery charge: Rs|submit_order|search_products/);
+    // Without notes it must not make classes up
+    const empty = stableSystemPrompt({
+      assistant_type: 'enquiries', name: 'Bright Classes', business_type: 'general', city: '', tagline: '', phone: '', delivery_charge: 0,
+      business_notes: '', ai_instructions: '', languages: ['en'], first_language: 'en',
+    });
+    expect(empty).toMatch(/escalate every question/);
+    const dynamic = dynamicContext({
+      assistantType: 'enquiries', now: new Date(), customerName: null, profileName: null, waNumber: '94771234567', memory: { Student: 'Kavindu' },
+      summary: null, cart: null, delivery: {}, openDraft: null, firstReply: false, firstLanguage: 'si', languages: ['si'],
+    });
+    expect(dynamic).toContain('Student: Kavindu');
+    expect(dynamic).not.toMatch(/Cart|Delivery details/);
+  });
 });

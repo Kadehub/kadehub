@@ -9,6 +9,7 @@ import { useT } from '../../../lib/cod/i18n/client';
 import { useCodCan } from '../../../lib/cod/capabilities';
 import { formatDate } from '../../../lib/cod/format';
 import type { WaOverview } from './types';
+import { numberName } from './types';
 import Inbox from './Inbox';
 import OrderRequests from './OrderRequests';
 import WaSettings from './WaSettings';
@@ -25,6 +26,8 @@ export default function WhatsAppPage() {
   const [overview, setOverview] = useState<WaOverview | null>(null);
   const [failed, setFailed] = useState(false);
   const [openChatId, setOpenChatId] = useState<number | null>(null);
+  /** The number open in Settings (null: the first). */
+  const [settingsNumber, setSettingsNumber] = useState<number | null>(null);
 
   // ?tab=orders / ?chat=12 deep links (read once; no useSearchParams so the page needs no Suspense boundary)
   useEffect(() => {
@@ -56,6 +59,12 @@ export default function WhatsAppPage() {
   }
   if (!overview) return <MascotState variant="loading" size="sm" title={t('app.loading')} />;
 
+  const numbers = overview.numbers ?? [];
+  const multi = numbers.length > 1;
+  const hasShop = numbers.length === 0 || numbers.some(n => n.assistant_type === 'shop');
+  const settingsId = numbers.some(n => n.id === settingsNumber) ? settingsNumber! : numbers[0]?.id ?? null;
+  const label = (i: number) => numberName(numbers[i], t('wa.numbers.unnamed', { n: i + 1 }));
+
   const showSetup = !overview.connected && tab !== 'settings';
   const approval = overview.approval;
   const goSettings = canSettings ? <Button onClick={() => setTab('settings')}>{t('wa.goSettings')}</Button> : undefined;
@@ -75,7 +84,8 @@ export default function WhatsAppPage() {
         : { title: t('wa.notConnectedTitle'), body: canSettings ? t('wa.notConnectedBody') : t('wa.notConnectedStaff'), action: goSettings };
   const tabs: { id: Tab; label: string; count?: number }[] = [
     { id: 'chats', label: t('wa.tab.chats'), count: overview.counts.attention + overview.counts.pending_replies },
-    { id: 'orders', label: t('wa.tab.orders'), count: overview.counts.pending_orders },
+    // A class or enquiries number takes no orders
+    ...(hasShop || overview.counts.pending_orders ? [{ id: 'orders' as Tab, label: t('wa.tab.orders'), count: overview.counts.pending_orders }] : []),
     ...(canSettings ? [{ id: 'settings' as Tab, label: t('wa.tab.settings') }] : []),
   ];
   const openChat = (id: number) => { setOpenChatId(id); setTab('chats'); };
@@ -85,7 +95,21 @@ export default function WhatsAppPage() {
       <PageHeader
         title={<span className="inline-flex items-center gap-2"><MessageCircle className="h-5 w-5 text-emerald-600" /> {t('nav.whatsapp')}</span>}
         subtitle={t('wa.subtitle')}
-        actions={!overview.connected && approval.status !== 'none' ? (
+        actions={multi ? (
+          <div className="flex flex-wrap items-center gap-2">
+            {numbers.map((n, i) => (
+              <Badge key={n.id} tone={!n.connected ? (n.approval.status === 'pending' ? 'amber' : 'gray') : n.ai_enabled ? 'green' : 'gray'}>
+                {n.connected ? <Bot className="h-3 w-3" /> : <Clock className="h-3 w-3" />}
+                {label(i)}
+                {' · '}
+                {n.connected
+                  ? (n.ai_enabled ? t('wa.status.aiOn') : t('wa.status.aiOff'))
+                  : n.approval.status === 'none' ? t('wa.set.notConnected')
+                  : t(`wa.approval.badge.${n.approval.status === 'approved' ? 'pending' : n.approval.status}`)}
+              </Badge>
+            ))}
+          </div>
+        ) : !overview.connected && approval.status !== 'none' ? (
           <Badge tone={approval.status === 'pending' ? 'amber' : 'red'}>
             <Clock className="h-3 w-3" /> {t(`wa.approval.badge.${approval.status === 'approved' ? 'pending' : approval.status}`)}
           </Badge>
@@ -124,11 +148,12 @@ export default function WhatsAppPage() {
       {showSetup ? (
         <MascotState variant="empty" title={setup.title} description={setup.body} action={setup.action} />
       ) : tab === 'chats' ? (
-        <Inbox openChatId={openChatId} onOpenChat={setOpenChatId} onChanged={loadOverview} onOpenOrders={() => setTab('orders')} />
+        <Inbox numbers={numbers} openChatId={openChatId} onOpenChat={setOpenChatId} onChanged={loadOverview} onOpenOrders={() => setTab('orders')} />
       ) : tab === 'orders' ? (
         <OrderRequests onOpenChat={openChat} onChanged={loadOverview} />
       ) : (
-        <WaSettings onChanged={loadOverview} />
+        <WaSettings key={settingsId ?? 'first'} accountId={settingsId} numbers={numbers} maxNumbers={overview.max_numbers ?? 1}
+          onSelect={setSettingsNumber} onChanged={loadOverview} />
       )}
     </div>
   );

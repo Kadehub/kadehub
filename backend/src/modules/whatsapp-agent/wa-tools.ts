@@ -7,7 +7,10 @@ import { Outbound } from './wa-cloud-api';
 /**
  * Everything the customer-facing AI can do. No tool takes a price, approves an order, changes stock or reads costs:
  * the cart holds only item ids and quantities and is re-priced from the live catalogue every time, and submit_order
- * only creates a draft a staff member must approve. __tests__/tools.spec.ts fails if a tool like that appears.
+ * only creates a draft a staff member must approve. __tests__/agent.spec.ts fails if a tool like that appears.
+ *
+ * A shop number gets SHOP_TOOLS. A class or enquiries number gets ENQUIRY_TOOLS: no catalogue, cart or orders, only
+ * saving the enquiry for the team, remembering the customer and handing over to a person.
  */
 
 type ToolDef = Anthropic.Beta.Messages.BetaTool;
@@ -95,11 +98,36 @@ export const WA_TOOLS: ToolDef[] = [
     }, ['name', 'fact_key', 'fact_value']),
   },
   {
+    name: 'save_enquiry',
+    description: 'Saves what the person told you about joining a class or service, in English letters, for the team to follow up. Null leaves a field unchanged. Call it as soon as any detail arrives. It does not enrol anyone or reserve a seat.',
+    strict: true,
+    input_schema: obj({
+      student_name: nullableString('Name of the student (or the person the enquiry is for)'),
+      grade: nullableString('Grade, age, level or exam year'),
+      class_wanted: nullableString('The class, subject, course or service they want'),
+      contact_phone: nullableString('Only if they gave a phone number other than this WhatsApp number'),
+      notes: nullableString('Anything else the team should know (preferred day or time, questions), in English'),
+    }, ['student_name', 'grade', 'class_wanted', 'contact_phone', 'notes']),
+  },
+  {
     name: 'escalate_to_human',
     description: 'Hands this chat to a team member and stops the AI replying in it. Use for complaints, refunds, returns, special prices, a request for a person, or anything you cannot answer from the tools and business facts.',
     strict: true,
     input_schema: obj({ reason: { type: 'string', description: 'One line for the team: what the customer needs' } }, ['reason']),
   },
+];
+
+const ENQUIRY_ONLY = new Set(['save_enquiry']);
+const ENQUIRY_NAMES = new Set(['save_enquiry', 'remember_customer', 'escalate_to_human']);
+/** A shop number's assistant: catalogue, cart, COD order requests. */
+export const SHOP_TOOLS = WA_TOOLS.filter(t => !ENQUIRY_ONLY.has(t.name));
+/** A class or enquiries number's assistant: answers from the business facts and collects enquiries. */
+export const ENQUIRY_TOOLS = WA_TOOLS.filter(t => ENQUIRY_NAMES.has(t.name));
+export const toolsFor = (type: 'shop' | 'enquiries') => (type === 'enquiries' ? ENQUIRY_TOOLS : SHOP_TOOLS);
+
+/** The fields of an enquiry, as they are saved on the chat (the team reads them in the inbox). */
+export const ENQUIRY_FIELDS: Array<[input: string, label: string]> = [
+  ['student_name', 'Student'], ['grade', 'Grade / level'], ['class_wanted', 'Class wanted'], ['contact_phone', 'Contact phone'], ['notes', 'Enquiry notes'],
 ];
 
 export interface ToolContext {
@@ -115,6 +143,10 @@ export interface ToolContext {
   outbox: Outbound[];
   escalation: { reason: string } | null;
   submitted: { draftId: number; total: number } | null;
+  /** Set when save_enquiry saved something this turn: one line for the team. */
+  enquiry?: { summary: string } | null;
+  /** The tools this assistant was given; any other name is refused. Unset allows the shop tools. */
+  allowed?: ReadonlySet<string>;
   catalogue(): Promise<CatalogueItem[]>;
   /** Creates or replaces this chat's open order draft; returns its id. */
   submitOrder(priced: PricedCart, delivery: Delivery): Promise<number>;
@@ -162,6 +194,8 @@ const cartView = (p: PricedCart) => ({
 });
 
 export async function executeTool(name: string, input: any, ctx: ToolContext): Promise<ToolResult> {
+  const allowed = ctx.allowed ?? new Set(SHOP_TOOLS.map(t => t.name));
+  if (!allowed.has(name)) return err(`Unknown tool ${name}`);
   try {
     const items = await ctx.catalogue();
     const byId = new Map(items.map(i => [i.id, i]));
@@ -251,6 +285,26 @@ export async function executeTool(name: string, input: any, ctx: ToolContext): P
           ctx.dirty.memory = true;
         }
         return ok({ saved: true });
+      }
+      case 'save_enquiry': {
+        const saved: Record<string, string> = {};
+        for (const [field, label] of ENQUIRY_FIELDS) {
+          const v = input?.[field];
+          if (typeof v === 'string' && v.trim()) {
+            ctx.memory[label] = v.trim().slice(0, 200);
+            saved[field] = ctx.memory[label];
+          }
+        }
+        if (!Object.keys(saved).length) return err('Nothing to save: give at least one detail.');
+        ctx.dirty.memory = true;
+        const value = (f: string) => ctx.memory[ENQUIRY_FIELDS.find(([k]) => k === f)![1]];
+        const missing = ['student_name', 'grade', 'class_wanted'].filter(f => !value(f));
+        const parts = [value('student_name'), value('grade'), value('class_wanted')].filter(Boolean);
+        ctx.enquiry = { summary: `New class enquiry: ${parts.join(', ') || 'details saved'}. Please contact them to confirm.`.slice(0, 450) };
+        return ok({
+          saved: true, still_missing: missing.map(f => f.replace('_', ' ')),
+          tell_customer: 'The team will contact them to confirm. Do not say they are enrolled or a seat is reserved.',
+        });
       }
       case 'escalate_to_human':
         ctx.escalation = { reason: String(input?.reason ?? 'The AI asked for help').slice(0, 450) };

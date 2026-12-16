@@ -7,7 +7,7 @@ import { WaAccount, WaChat, WaStore, isLive, toMessage } from './wa-store';
 import { WaJob, WaJobs } from './wa-jobs';
 import { runTurn, summarise, TurnMedia, UsageRecord, VISION_MIMES } from './wa-agent';
 import { dynamicContext, stableSystemPrompt } from './wa-prompts';
-import { ToolContext } from './wa-tools';
+import { ToolContext, toolsFor } from './wa-tools';
 import { colomboMonth, priceCart, PricedCart, Delivery, tidyReply, within24h } from './wa-pure';
 
 export const WA_AI_GATEWAY = Symbol('WA_AI_GATEWAY');
@@ -51,7 +51,7 @@ export class WaEngine {
   async ingest(account: WaAccount, change: ParsedChange, now = new Date()) {
     let stored = 0;
     for (const m of change.messages) {
-      const chat = await this.store.upsertChat(account.tenant_id, m.from, m.profileName);
+      const chat = await this.store.upsertChat(account, m.from, m.profileName);
       const id = await this.store.insertMessage({
         tenant_id: account.tenant_id, chat_id: chat.id, direction: 'in', author: 'customer', kind: m.kind,
         body: m.text || null, status: 'received', wa_message_id: m.id, media_id: m.mediaId, mime: m.mime,
@@ -91,10 +91,11 @@ export class WaEngine {
 
   async respond(job: WaJob): Promise<'done' | 'deferred'> {
     const tenantId = job.tenant_id;
-    const account = await this.store.account(tenantId);
-    if (!account?.ai_enabled || !isLive(account)) return 'done';
     const chat = await this.store.chat(tenantId, Number(job.payload.chatId));
     if (!chat || chat.handler !== 'ai') return 'done';
+    // The number this chat came in on: its own settings, budget and approval
+    const account = await this.store.accountById(chat.account_id);
+    if (!account || account.tenant_id !== tenantId || !account.ai_enabled || !isLive(account)) return 'done';
 
     const pending = await this.store.unansweredInbound(chat.id, chat.answered_upto_id);
     // Nothing new, or a newer message has its own (later) job: let that one answer everything at once
@@ -131,7 +132,7 @@ export class WaEngine {
       return;
     }
 
-    const record = (u: UsageRecord) => this.recordUsage(tenantId, chat.id, u);
+    const record = (u: UsageRecord) => this.recordUsage(account, chat.id, u);
     const history = await this.store.recentMessages(chat.id, HISTORY_WINDOW, pending[0].id);
     await this.updateSummary(account, chat, history, record);
 
@@ -143,29 +144,36 @@ export class WaEngine {
       if (file && VISION_MIMES.has(file.mime)) media.push({ messageId: m.id, mime: file.mime, base64: file.bytes.toString('base64') });
     }
 
+    // A class or enquiries number has no catalogue, cart or orders: only its own name and the owner's notes
+    const shop = account.assistant_type === 'shop';
     const business = await this.store.business(tenantId);
     const facts = {
-      ...business, delivery_charge: account.delivery_charge, business_notes: account.business_notes, ai_instructions: account.ai_instructions,
+      assistant_type: account.assistant_type,
+      ...(shop ? business : { business_type: 'general', city: '', tagline: '', phone: '' }),
+      name: account.label || business.name,
+      delivery_charge: account.delivery_charge, business_notes: account.business_notes, ai_instructions: account.ai_instructions,
       languages: account.languages, first_language: account.first_language,
     };
-    const openDraft = await this.store.openDraft(chat.id);
+    const openDraft = shop ? await this.store.openDraft(chat.id) : null;
     let catalogueCache: Awaited<ReturnType<WaStore['catalogue']>> | null = null;
     const ctx: ToolContext = {
       tenantId, waId: chat.wa_id, deliveryCharge: account.delivery_charge,
       cart: chat.cart, delivery: chat.delivery, customerName: chat.customer_name, memory: { ...chat.memory },
-      dirty: {}, outbox: [], escalation: null, submitted: null,
-      catalogue: async () => (catalogueCache ??= await this.store.catalogue(tenantId)),
+      dirty: {}, outbox: [], escalation: null, submitted: null, enquiry: null,
+      catalogue: async () => (shop ? (catalogueCache ??= await this.store.catalogue(tenantId)) : []),
       submitOrder: (priced, delivery) => this.saveDraft(tenantId, chat.id, priced, delivery),
       ordersForCustomer: () => this.store.ordersForWaId(tenantId, chat.wa_id),
     };
     const items = await ctx.catalogue();
-    const pricedCart = chat.cart.length ? priceCart(chat.cart, new Map(items.map(i => [i.id, i])), account.delivery_charge) : null;
+    const pricedCart = shop && chat.cart.length ? priceCart(chat.cart, new Map(items.map(i => [i.id, i])), account.delivery_charge) : null;
     const firstReply = !history.some(m => m.direction === 'out');
 
     const result = await runTurn({
       gateway: this.gateway, model: account.model, effort: account.effort,
+      tools: toolsFor(account.assistant_type),
       stableSystem: stableSystemPrompt(facts),
       dynamicSystem: dynamicContext({
+        assistantType: account.assistant_type,
         now: new Date(), customerName: chat.customer_name, profileName: chat.profile_name, waNumber: chat.wa_id, memory: chat.memory,
         summary: chat.summary, cart: pricedCart, delivery: chat.delivery, openDraft, firstReply,
         firstLanguage: account.first_language, languages: account.languages,
@@ -181,6 +189,8 @@ export class WaEngine {
     if (ctx.dirty.customerName) patch.customer_name = ctx.customerName;
     if (ctx.escalation) Object.assign(patch, { handler: 'human', needs_attention: true, attention_reason: ctx.escalation.reason });
     else if (ctx.submitted) Object.assign(patch, { needs_attention: true, attention_reason: `New order request #${ctx.submitted.draftId} (Rs. ${ctx.submitted.total}) is waiting for approval.` });
+    // The AI keeps answering questions; the flag tells the team someone wants to join
+    else if (ctx.enquiry) Object.assign(patch, { needs_attention: true, attention_reason: ctx.enquiry.summary });
     await this.store.updateChat(chat.id, patch);
 
     // Queue the reply: held for approval, or sent straight away
@@ -241,18 +251,19 @@ export class WaEngine {
 
   // ───────────── budget ─────────────
 
-  async monthSpend(tenantId: number, month = colomboMonth()): Promise<number> {
-    const [r] = await this.db.rows('SELECT COALESCE(SUM(cost_usd), 0) AS total FROM wa_ai_usage WHERE tenant_id = ? AND month = ?', [tenantId, month]);
+  /** This number's AI cost this month (each number has its own budget). */
+  async monthSpend(accountId: number, month = colomboMonth()): Promise<number> {
+    const [r] = await this.db.rows('SELECT COALESCE(SUM(cost_usd), 0) AS total FROM wa_ai_usage WHERE account_id = ? AND month = ?', [accountId, month]);
     return Number(r?.total ?? 0);
   }
 
   private async budgetLeft(account: WaAccount): Promise<boolean> {
-    return (await this.monthSpend(account.tenant_id)) < account.monthly_budget_usd;
+    return (await this.monthSpend(account.id)) < account.monthly_budget_usd;
   }
 
-  private async recordUsage(tenantId: number, chatId: number, u: UsageRecord) {
+  private async recordUsage(account: WaAccount, chatId: number, u: UsageRecord) {
     await this.db.insert('wa_ai_usage', {
-      tenant_id: tenantId, chat_id: chatId, month: colomboMonth(), purpose: u.purpose, model: u.model.slice(0, 60),
+      tenant_id: account.tenant_id, account_id: account.id, chat_id: chatId, month: colomboMonth(), purpose: u.purpose, model: u.model.slice(0, 60),
       input_tokens: u.usage?.input_tokens ?? 0, output_tokens: u.usage?.output_tokens ?? 0,
       cache_read_tokens: u.usage?.cache_read_input_tokens ?? 0, cache_write_tokens: u.usage?.cache_creation_input_tokens ?? 0,
       cost_usd: u.cost.toFixed(5),
@@ -265,9 +276,9 @@ export class WaEngine {
   async send(job: WaJob): Promise<void> {
     const msg = await this.store.messageById(Number(job.payload.messageId));
     if (!msg || msg.tenant_id !== job.tenant_id || msg.status !== 'queued') return;
-    const account = await this.store.account(msg.tenant_id);
     const chat = await this.store.chat(msg.tenant_id, msg.chat_id);
-    const client = account && this.client(account);
+    const account = chat && (await this.store.accountById(chat.account_id));
+    const client = account && account.tenant_id === msg.tenant_id ? this.client(account) : null;
     if (!client || !chat) throw new PermanentJobError('WhatsApp is not connected or not approved for this business.');
     if (!within24h(chat.last_inbound_at)) {
       throw new PermanentJobError('More than 24 hours since the customer last wrote. WhatsApp allows only approved template messages now.');

@@ -4,12 +4,12 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import toast from 'react-hot-toast';
 import { AlertTriangle, ArrowLeft, Bot, Check, CheckCheck, Clock, Pencil, RotateCcw, Send, User, X } from 'lucide-react';
 import { MascotState } from '../../brand/Mascot';
-import { Badge, Button, SearchInput, TextArea, cn } from '../ui';
+import { Badge, Button, NativeSelect, SearchInput, TextArea, cn } from '../ui';
 import api from '../../../lib/api';
 import { useT } from '../../../lib/cod/i18n/client';
 import { apiError } from '../../../lib/cod/session';
-import type { WaChatDetail, WaChatSummary, WaMessage } from './types';
-import { formatWaNumber } from './types';
+import type { WaChatDetail, WaChatSummary, WaMessage, WaNumber } from './types';
+import { formatWaNumber, numberName } from './types';
 
 const LIST_POLL_MS = 6_000;
 const CHAT_POLL_MS = 4_000;
@@ -33,17 +33,24 @@ function usePoll(fn: () => void, ms: number, deps: unknown[]) {
   }, deps);
 }
 
-export default function Inbox({ openChatId, onOpenChat, onChanged, onOpenOrders }: {
-  openChatId: number | null; onOpenChat: (id: number | null) => void; onChanged: () => void; onOpenOrders: () => void;
+export default function Inbox({ numbers, openChatId, onOpenChat, onChanged, onOpenOrders }: {
+  numbers: WaNumber[]; openChatId: number | null; onOpenChat: (id: number | null) => void; onChanged: () => void; onOpenOrders: () => void;
 }) {
   const t = useT();
   const [filter, setFilter] = useState<Filter>('all');
   const [q, setQ] = useState('');
+  /** 0: every number. */
+  const [account, setAccount] = useState(0);
   const [chats, setChats] = useState<WaChatSummary[] | null>(null);
+  const multi = numbers.length > 1;
+  const nameOf = (accountId: number) => {
+    const i = numbers.findIndex(n => n.id === accountId);
+    return numberName(numbers[i], t('wa.numbers.unnamed', { n: i + 1 }));
+  };
 
   const loadChats = useCallback(() => {
-    api.get<WaChatSummary[]>('/cod/whatsapp/chats', { params: { filter, q } }).then(r => setChats(r.data)).catch(() => undefined);
-  }, [filter, q]);
+    api.get<WaChatSummary[]>('/cod/whatsapp/chats', { params: { filter, q, ...(account ? { account } : {}) } }).then(r => setChats(r.data)).catch(() => undefined);
+  }, [filter, q, account]);
   usePoll(loadChats, LIST_POLL_MS, [loadChats]);
 
   const refreshAll = () => { loadChats(); onChanged(); };
@@ -54,6 +61,12 @@ export default function Inbox({ openChatId, onOpenChat, onChanged, onOpenOrders 
       <aside className={cn('flex min-h-0 flex-col border-ink-200 md:border-r', openChatId && 'hidden md:flex')}>
         <div className="space-y-2 border-b border-ink-100 p-3">
           <SearchInput value={q} onChange={setQ} placeholder={t('wa.search')} />
+          {multi && (
+            <NativeSelect aria-label={t('wa.numbers.filter')} value={account} onChange={e => setAccount(Number(e.target.value))} className="h-9 w-full text-sm">
+              <option value={0}>{t('wa.numbers.all')}</option>
+              {numbers.map(n => <option key={n.id} value={n.id}>{nameOf(n.id)}</option>)}
+            </NativeSelect>
+          )}
           <div className="flex gap-1 overflow-x-auto">
             {FILTERS.map(f => (
               <button key={f} onClick={() => setFilter(f)}
@@ -84,6 +97,7 @@ export default function Inbox({ openChatId, onOpenChat, onChanged, onOpenOrders 
                   </span>
                   <span className="block truncate text-xs text-ink-500">{c.preview}</span>
                   <span className="mt-1 flex flex-wrap gap-1">
+                    {multi && !account && <Badge tone="brand">{nameOf(c.account_id)}</Badge>}
                     {c.needs_attention && <Badge tone="red"><AlertTriangle className="h-3 w-3" />{t('wa.filter.attention')}</Badge>}
                     {c.pending_replies > 0 && <Badge tone="amber">{t('wa.filter.pending')} · {c.pending_replies}</Badge>}
                     {c.handler === 'human' && <Badge><User className="h-3 w-3" />{t('wa.handler.human')}</Badge>}
@@ -98,14 +112,16 @@ export default function Inbox({ openChatId, onOpenChat, onChanged, onOpenOrders 
 
       <section className={cn('min-h-0', !openChatId && 'hidden md:block')}>
         {openChatId
-          ? <ChatThread key={openChatId} chatId={openChatId} onBack={() => onOpenChat(null)} onChanged={refreshAll} onOpenOrders={onOpenOrders} />
+          ? <ChatThread key={openChatId} chatId={openChatId} numberLabel={multi ? nameOf : undefined} onBack={() => onOpenChat(null)} onChanged={refreshAll} onOpenOrders={onOpenOrders} />
           : <div className="flex h-full items-center justify-center p-6 text-sm text-ink-400">{t('wa.selectChat')}</div>}
       </section>
     </div>
   );
 }
 
-function ChatThread({ chatId, onBack, onChanged, onOpenOrders }: { chatId: number; onBack: () => void; onChanged: () => void; onOpenOrders: () => void }) {
+function ChatThread({ chatId, numberLabel, onBack, onChanged, onOpenOrders }: {
+  chatId: number; numberLabel?: (accountId: number) => string; onBack: () => void; onChanged: () => void; onOpenOrders: () => void;
+}) {
   const t = useT();
   const [chat, setChat] = useState<WaChatDetail | null>(null);
   const [failed, setFailed] = useState(false);
@@ -160,7 +176,10 @@ function ChatThread({ chatId, onBack, onChanged, onOpenOrders }: { chatId: numbe
         <Button variant="ghost" size="icon-sm" className="md:hidden" onClick={onBack} aria-label={t('common.back')}><ArrowLeft /></Button>
         <div className="min-w-0 flex-1">
           <p className="truncate text-sm font-bold text-ink-900">{title}</p>
-          <p className="truncate text-xs text-ink-500">{formatWaNumber(chat.wa_id)}{chat.profile_name && chat.profile_name !== chat.name ? ` · ${chat.profile_name}` : ''}</p>
+          <p className="truncate text-xs text-ink-500">
+            {formatWaNumber(chat.wa_id)}{chat.profile_name && chat.profile_name !== chat.name ? ` · ${chat.profile_name}` : ''}
+            {numberLabel ? ` · ${numberLabel(chat.account_id)}` : ''}
+          </p>
         </div>
         {chat.handler === 'ai' ? (
           <Button size="sm" variant="outline" disabled={busy} onClick={() => act(() => api.post(`/cod/whatsapp/chats/${chatId}/handler`, { handler: 'human' }))}>

@@ -1151,6 +1151,7 @@ export const en = {
   "wa.set.connectedAs": "Connected: {phone}",
   "wa.set.notConnected": "Not connected",
   "wa.set.howTo": "In your Meta app (developers.facebook.com → your app → WhatsApp → API setup), copy the Phone number ID, the WhatsApp Business Account ID and a permanent system-user token. The app secret is under App settings → Basic. Then set the webhook below and subscribe to \"messages\".",
+  "wa.set.guide": "Download the setup guide (PDF)",
   "wa.set.callbackUrl": "Callback URL",
   "wa.set.verifyToken": "Verify token",
   "wa.set.copy": "Copy",

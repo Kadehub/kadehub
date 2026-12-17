@@ -1148,6 +1148,7 @@ export const si: Record<MessageKey, string> = {
   "wa.set.connectedAs": "Connect කරලා: {phone}",
   "wa.set.notConnected": "Connect කරලා නැහැ",
   "wa.set.howTo": "ඔබේ Meta app එකේ (developers.facebook.com → app එක → WhatsApp → API setup) Phone number ID, WhatsApp Business Account ID සහ permanent system-user token එක copy කරන්න. App secret එක App settings → Basic යටතේ තියෙනවා. ඊට පස්සේ පහළ webhook එක set කරලා \"messages\" subscribe කරන්න.",
+  "wa.set.guide": "සැකසුම් මාර්ගෝපදේශය බාගන්න (PDF)",
   "wa.set.callbackUrl": "Callback URL",
   "wa.set.verifyToken": "Verify token",
   "wa.set.copy": "Copy",

@@ -1147,6 +1147,7 @@ export const ta: Record<MessageKey, string> = {
   "wa.set.connectedAs": "Connect ஆனது: {phone}",
   "wa.set.notConnected": "Connect ஆகவில்லை",
   "wa.set.howTo": "உங்கள் Meta app-இல் (developers.facebook.com → app → WhatsApp → API setup) Phone number ID, WhatsApp Business Account ID மற்றும் permanent system-user token-ஐ copy செய்யுங்கள். App secret, App settings → Basic-இல் உள்ளது. பிறகு கீழே உள்ள webhook-ஐ set செய்து \"messages\"-ஐ subscribe செய்யுங்கள்.",
+  "wa.set.guide": "அமைப்பு வழிகாட்டியைப் பதிவிறக்கவும் (PDF)",
   "wa.set.callbackUrl": "Callback URL",
   "wa.set.verifyToken": "Verify token",
   "wa.set.copy": "Copy",

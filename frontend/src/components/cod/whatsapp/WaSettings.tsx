@@ -2,9 +2,9 @@
 
 import { useCallback, useEffect, useState } from 'react';
 import toast from 'react-hot-toast';
-import { CheckCircle2, Clock, Copy, Link2Off, PauseCircle, PlugZap, Plus, Trash2, XCircle } from 'lucide-react';
+import { CheckCircle2, Clock, Copy, Download, Link2Off, PauseCircle, PlugZap, Plus, Trash2, XCircle } from 'lucide-react';
 import { MascotState } from '../../brand/Mascot';
-import { Button, Card, Dialog, Field, NativeSelect, TextArea, TextInput, Toggle } from '../ui';
+import { Button, Card, Dialog, btnClass, Field, NativeSelect, TextArea, TextInput, Toggle } from '../ui';
 import api from '../../../lib/api';
 import { useT } from '../../../lib/cod/i18n/client';
 import { apiError } from '../../../lib/cod/session';
@@ -16,6 +16,8 @@ import AiPackageCard from './AiPackageCard';
 type Ai = WaSettingsView['ai'];
 const LANGS = ['si', 'en', 'ta'] as const;
 const TYPES: WaAssistantType[] = ['shop', 'enquiries'];
+/** Step-by-step guide to getting the Meta values below (served from public/guides). */
+const SETUP_GUIDE_PDF = '/guides/whatsapp-setup-guide.pdf';
 
 function TypeChoice({ name, value, onChange }: { name: string; value: WaAssistantType; onChange: (v: WaAssistantType) => void }) {
   const t = useT();
@@ -230,6 +232,9 @@ export default function WaSettings({ accountId, numbers, maxNumbers, onSelect, o
           )}
           {c.last_error && <p className="rounded-lg bg-red-50 px-3 py-2 text-sm text-red-800">{c.last_error}</p>}
           <p className="text-sm text-ink-600">{t('wa.set.howTo')}</p>
+          <a href={SETUP_GUIDE_PDF} download className={btnClass('outline', 'sm')}>
+            <Download /> {t('wa.set.guide')}
+          </a>
           {!c.connected && <p className="text-sm text-ink-600">{t('wa.set.approvalHint')}</p>}
           <CopyField id="wa-callback" label={t('wa.set.callbackUrl')} value={c.webhook_url} />
           <CopyField id="wa-verify" label={t('wa.set.verifyToken')} value={c.verify_token} />

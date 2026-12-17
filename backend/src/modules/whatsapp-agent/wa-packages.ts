@@ -40,12 +40,6 @@ export const WA_AI_SETUP = {
   price_lkr: 35000, plan_slug: 'wa-ai-lite', numbers: 2, sort_order: 305,
 };
 
-/** A newly approved number can try the AI before buying: this many replies within this many days. 0 turns it off. */
-export const WA_TRIAL = {
-  days: envInt('WA_TRIAL_DAYS', 14),
-  replies: envInt('WA_TRIAL_REPLIES', 300),
-};
-
 export type WaPackageKind = 'plan' | 'topup' | 'setup';
 
 export function waPlanBySlug(slug: string | null | undefined): WaAiPlanDef | null {
@@ -66,8 +60,3 @@ export const WA_PACKAGE_SEEDS = [
   { slug: WA_AI_TOPUP.slug, name: WA_AI_TOPUP.name, description: WA_AI_TOPUP.description, price_lkr: WA_AI_TOPUP.price_lkr, sort_order: WA_AI_TOPUP.sort_order },
   { slug: WA_AI_SETUP.slug, name: WA_AI_SETUP.name, description: WA_AI_SETUP.description, price_lkr: WA_AI_SETUP.price_lkr, sort_order: WA_AI_SETUP.sort_order },
 ];
-
-function envInt(name: string, fallback: number) {
-  const v = Number(process.env[name]);
-  return Number.isFinite(v) && v >= 0 ? Math.trunc(v) : fallback;
-}

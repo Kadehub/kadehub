@@ -24,8 +24,8 @@ export interface WaNumber {
   ai_package: { name: string; source: WaPeriodSource; used: number; limit: number; ends_at: string } | null;
 }
 
-/** Where a package period came from: trial (free on approval), purchase, setup (the done-for-you setup month), admin, topup. */
-export type WaPeriodSource = 'trial' | 'purchase' | 'setup' | 'admin' | 'topup';
+/** Where a package period came from: purchase, setup (the done-for-you setup month), admin (given by KadeHub), topup. */
+export type WaPeriodSource = 'purchase' | 'setup' | 'admin' | 'topup';
 
 /** One number's AI package for a stretch of time (normally a month). One AI reply = one answer the assistant writes. */
 export interface WaPeriod {
@@ -50,14 +50,12 @@ export interface WaAiPackageState {
   current: WaPeriod | null;
   /** Paid for and starting later (renewals bought early). */
   upcoming: WaPeriod[];
-  trial_used: boolean;
   /** Setup months paid for that start when the next number goes live. */
   setup_months_waiting: number;
   offers: {
     plans: WaPlanOffer[];
     topup: WaOffer & { replies: number };
     setup: WaOffer & { numbers: number; plan_slug: string };
-    trial: { days: number; replies: number };
   };
 }
 

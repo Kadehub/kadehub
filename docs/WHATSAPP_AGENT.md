@@ -36,8 +36,8 @@ A business pays its COD plan (by orders) plus one AI package per number. Definit
 
 - **Buying.** The owner buys in **WhatsApp → Settings → AI package for this number**. The checkout carries the number (`wa_account_id`), and `BillingService.activateSubscription` hands WhatsApp packages to `WaPlans.activate` instead of changing the COD plan. A bank slip waits for super admin approval as usual. A slip for an AI package does not block a COD plan slip, or the other way round.
 - **Rules.** Packages can be bought for approved numbers only. The same or a smaller package bought while one runs starts when it ends (a renewal). A bigger one starts now, and renewals already paid for move back behind it. A top-up adds to the period running now and needs a paid package. Every payment applies once (unique `payment_ref`), so the OnePay webhook and the return page can't add it twice.
-- **Free trial.** When KadeHub approves a number it gets `WA_TRIAL_REPLIES` replies (300) for `WA_TRIAL_DAYS` days (14), once per number. Set either to 0 to turn the trial off. Numbers that were already live when packages arrived got the trial from migration 504.
-- **Setup.** Approved numbers start their setup month at once; the rest of the months wait (`account_id` NULL) and start the day KadeHub approves the business's next number, instead of its trial.
+- **No free trial.** A number's AI replies only while a package runs. Approval alone gives no replies, and numbers already live when packages arrived get none either: the owner buys a package, or a super admin gives one.
+- **Setup.** Approved numbers start their setup month at once; the rest of the months wait (`account_id` NULL) and start the day KadeHub approves the business's next number.
 - **Running out.** With no package running, or every reply used, the AI doesn't reply and the chat is flagged for a person (like the budget). The owner gets one email at 90% and one when the replies are used up. The USD budget stays as KadeHub's safety cap on Claude spend.
 - **Super admin.** Each live number's card shows its package and usage. **AI package** gives a package or a top-up paid outside the checkout, or a goodwill month (audited as `whatsapp.ai_package`).
 
@@ -141,7 +141,6 @@ Add to `backend/.env`:
 | `PUBLIC_API_URL` | yes | Public API base, e.g. `https://api.kadehub.com/api`. Used for the callback URL shown in Settings. |
 | `WA_MAX_MONTHLY_BUDGET_USD` | no (100) | Highest monthly AI budget any number can get, whatever a super admin sets. |
 | `WA_MAX_NUMBERS` | no (5) | Most WhatsApp numbers one business can add. |
-| `WA_TRIAL_REPLIES`, `WA_TRIAL_DAYS` | no (300, 14) | Free trial a number gets when approved. 0 turns it off. |
 | `SUPER_ADMIN_EMAIL`, `SMTP_*` | no | Approval request emails to KadeHub and decision emails to owners. |
 | `NEXT_PUBLIC_APP_URL` | no | Links in those emails. |
 | `WHATSAPP_GRAPH_VERSION` | no (`v24.0`) | Graph API version. |

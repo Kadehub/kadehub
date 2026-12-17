@@ -1,10 +1,10 @@
 import { BadRequestException, Injectable, NotFoundException, Optional } from '@nestjs/common';
 import { EaDb, SERVICE } from '../email-agent/ea-db';
-import { WA_AI_PLANS, WA_AI_SETUP, WA_AI_TOPUP, WA_PACKAGE_SEEDS, WA_TRIAL, WaAiPlanDef, waPackageKind, waPlanBySlug } from './wa-packages';
+import { WA_AI_PLANS, WA_AI_SETUP, WA_AI_TOPUP, WA_PACKAGE_SEEDS, WaAiPlanDef, waPackageKind, waPlanBySlug } from './wa-packages';
 import { WaNotifier } from './wa-notifier';
 
-/** Where a period came from. trial: free try-out on approval; topup: replies bought with no package running. */
-export type WaPeriodSource = 'trial' | 'purchase' | 'setup' | 'admin' | 'topup';
+/** Where a period came from. topup: replies bought with no package running. There is no free trial. */
+export type WaPeriodSource = 'purchase' | 'setup' | 'admin' | 'topup';
 
 /** One number's AI package for one stretch of time (normally a month), and the replies used in it. */
 export interface WaPeriod {
@@ -30,7 +30,6 @@ export function addMonths(d: Date, months: number): Date {
 }
 
 function periodName(slug: string, source: WaPeriodSource) {
-  if (source === 'trial') return 'Free trial';
   if (slug === WA_AI_TOPUP.slug) return WA_AI_TOPUP.name;
   return waPlanBySlug(slug)?.name ?? slug;
 }
@@ -81,11 +80,6 @@ export class WaPlans {
     return Number(r?.n ?? 0);
   }
 
-  private async trialUsed(accountId: number, sql: EaDb = this.db) {
-    const [r] = await sql.rows(`SELECT COUNT(*) AS n FROM wa_ai_plan WHERE account_id = ? AND source = 'trial'`, [accountId]);
-    return Number(r?.n ?? 0) > 0;
-  }
-
   /** The packages for sale, with the package ids the checkout needs. Empty if the package table isn't there. */
   async catalogue() {
     const slugs = WA_PACKAGE_SEEDS.map(s => s.slug);
@@ -98,16 +92,15 @@ export class WaPlans {
       plans: WA_AI_PLANS.map(p => ({ slug: p.slug, key: p.key, name: p.name, replies: p.replies, ...offer(p.slug, p.price_lkr) })),
       topup: { slug: WA_AI_TOPUP.slug, replies: WA_AI_TOPUP.replies, ...offer(WA_AI_TOPUP.slug, WA_AI_TOPUP.price_lkr) },
       setup: { slug: WA_AI_SETUP.slug, numbers: WA_AI_SETUP.numbers, plan_slug: WA_AI_SETUP.plan_slug, ...offer(WA_AI_SETUP.slug, WA_AI_SETUP.price_lkr) },
-      trial: { days: WA_TRIAL.days, replies: WA_TRIAL.replies },
     };
   }
 
   /** A number's package for its settings page. */
   async view(tenantId: number, accountId: number) {
-    const [current, upcoming, trialUsed, waitingSetup] = await Promise.all([
-      this.current(accountId), this.upcoming(accountId), this.trialUsed(accountId), this.waitingSetupMonths(tenantId),
+    const [current, upcoming, waitingSetup] = await Promise.all([
+      this.current(accountId), this.upcoming(accountId), this.waitingSetupMonths(tenantId),
     ]);
-    return { current, upcoming, trial_used: trialUsed, setup_months_waiting: waitingSetup };
+    return { current, upcoming, setup_months_waiting: waitingSetup };
   }
 
   // ───────────── using replies ─────────────
@@ -139,7 +132,7 @@ export class WaPlans {
     }
     if (kind === 'topup') {
       const cur = await this.current(accountId);
-      if (!cur || cur.source === 'trial') throw new BadRequestException('Extra replies are added to a running AI package. Buy a package first.');
+      if (!cur) throw new BadRequestException('Extra replies are added to a running AI package. Buy a package first.');
     }
   }
 
@@ -180,12 +173,11 @@ export class WaPlans {
   private async startPlan(sql: EaDb, tenantId: number, accountId: number, def: WaAiPlanDef, ref: string,
     source: WaPeriodSource, months: number, grantedBy: number | null, now: Date) {
     const cur = await this.current(accountId, now, sql);
-    const paid = cur && cur.source !== 'trial' ? cur : null;
     const upcoming = await this.upcoming(accountId, now, sql);
-    const upgrade = !!paid && def.replies > (waPlanBySlug(paid.plan_slug)?.replies ?? paid.replies);
+    const upgrade = !!cur && def.replies > (waPlanBySlug(cur.plan_slug)?.replies ?? cur.replies);
     // A renewal or a smaller package queues after everything already paid for
-    const startsNow = !paid || upgrade;
-    const startsAt = startsNow ? now : [paid, ...upcoming].reduce((end, p) => (p.ends_at > end ? p.ends_at : end), paid.ends_at);
+    const startsNow = !cur || upgrade;
+    const startsAt = startsNow ? now : [cur!, ...upcoming].reduce((end, p) => (p.ends_at > end ? p.ends_at : end), cur!.ends_at);
     const endsAt = addMonths(startsAt, months);
     const id = await sql.insertIgnore('wa_ai_plan', {
       tenant_id: tenantId, account_id: accountId, plan_slug: def.slug, source, replies: def.replies * months,
@@ -193,7 +185,7 @@ export class WaPlans {
     }, 'payment_ref');
     if (id === null) return; // this payment was applied already
     if (!startsNow) return;
-    // Starts now: a running trial or package ends here, and paid-for later months move back behind the new one
+    // Starts now: a running package ends here, and paid-for later months move back behind the new one
     if (cur) await sql.exec('UPDATE wa_ai_plan SET ends_at = ? WHERE id = ?', [now, cur.id]);
     let next = endsAt;
     for (const p of upcoming) {
@@ -241,7 +233,7 @@ export class WaPlans {
     }
   }
 
-  /** KadeHub approved the number: start a setup month waiting for it, or else its free trial (once per number). */
+  /** KadeHub approved the number: start a paid setup month waiting for this business, if there is one. No free trial. */
   async onApproved(account: { id: number; tenant_id: number }, now = new Date()) {
     if ((await this.current(account.id, now)) || (await this.upcoming(account.id, now)).length) return;
     const [waiting] = await this.db.rows('SELECT id, replies FROM wa_ai_plan WHERE tenant_id = ? AND account_id IS NULL ORDER BY id LIMIT 1', [account.tenant_id]);
@@ -250,10 +242,5 @@ export class WaPlans {
         [account.id, now, addMonths(now, 1), waiting.id]);
       if (won) return;
     }
-    if (!WA_TRIAL.days || !WA_TRIAL.replies) return;
-    await this.db.insertIgnore('wa_ai_plan', {
-      tenant_id: account.tenant_id, account_id: account.id, plan_slug: 'trial', source: 'trial', replies: WA_TRIAL.replies,
-      starts_at: now, ends_at: new Date(now.getTime() + WA_TRIAL.days * 86_400_000), payment_ref: `trial-${account.id}`, granted_by: null,
-    }, 'payment_ref');
   }
 }

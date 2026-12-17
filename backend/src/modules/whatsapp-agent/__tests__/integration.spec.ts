@@ -15,7 +15,6 @@ import { WaWebhookController } from '../wa.controller';
 import { encryptWaSecret } from '../wa-secrets';
 import { CloudApi } from '../wa-cloud-api';
 import { WaPlans, addMonths } from '../wa-plans';
-import { WA_TRIAL } from '../wa-packages';
 
 /**
  * Runs the wa_ SQL against a real database, because the guarantees under test are atomic SQL (dedup, job claims,
@@ -85,7 +84,7 @@ const sent: Array<{ to: string; msg: any }> = [];
     // Everything before 503, then a business with its number, a chat and AI usage in the old one-number shape
     const multi = WHATSAPP_AGENT_MIGRATIONS.findIndex(m => m.id === '503_whatsapp_multi_number');
     for (const m of WHATSAPP_AGENT_MIGRATIONS.slice(0, multi)) await m.up(ds, type);
-    // Already live when packages arrived (504): it gets the free trial, so its assistant keeps answering
+    // Already live when packages arrived (504): it gets no free replies
     await ds.query(`INSERT INTO wa_account (tenant_id, verify_token, approval_status) VALUES (${TENANT}, 'old-verify-token', 'approved')`);
     await ds.query(`INSERT INTO wa_chat (tenant_id, wa_id) VALUES (${TENANT}, '94770000001')`);
     await ds.query(`INSERT INTO wa_ai_usage (tenant_id, month, purpose, model, cost_usd) VALUES (${TENANT}, '2026-01', 'reply', 'm', 0.5)`);
@@ -172,9 +171,9 @@ const sent: Array<{ to: string; msg: any }> = [];
     const [chat] = await db.rows(`SELECT account_id FROM wa_chat WHERE wa_id = '94770000001'`);
     expect(Number(chat.account_id)).toBe(ACCOUNT);
     expect(await engine.monthSpend(ACCOUNT, '2026-01')).toBe(0.5);
-    // 504 gave the live number its trial once, though it ran twice; buying Standard (in beforeAll) ended it
-    const trials = await db.rows(`SELECT payment_ref, replies FROM wa_ai_plan WHERE account_id = ? AND source = 'trial'`, [ACCOUNT]);
-    expect(trials).toEqual([{ payment_ref: `trial-${ACCOUNT}`, replies: WA_TRIAL.replies }]);
+    // 504 gave the live number nothing for free: its only package is the one bought in beforeAll
+    const periods = await db.rows('SELECT payment_ref FROM wa_ai_plan WHERE account_id = ?', [ACCOUNT]);
+    expect(periods.map(p => p.payment_ref)).toEqual(['test-standard-1']);
   });
 
   it('rejects a webhook signed with the wrong secret and stores nothing', async () => {
@@ -371,13 +370,12 @@ const sent: Array<{ to: string; msg: any }> = [];
     await store.updateAccount(id, { approval_status: 'approved' });
     await expect(plans.assertPurchasable(OTHER_TENANT, 'wa-ai-lite', id)).resolves.toBeUndefined();
     await expect(plans.assertPurchasable(OTHER_TENANT, 'wa-ai-topup-1000', id)).rejects.toThrow(/Buy a package first/);
-    // A trial is not a package to top up
+    // No free trial: approval alone gives no replies, now or after a package ends
     await plans.onApproved({ id, tenant_id: OTHER_TENANT });
-    expect(await plans.current(id)).toMatchObject({ source: 'trial', replies: WA_TRIAL.replies });
-    await expect(plans.assertPurchasable(OTHER_TENANT, 'wa-ai-topup-1000', id)).rejects.toThrow(/Buy a package first/);
-    // Buying a package ends the trial now; once over, approving again never brings the trial back
-    await plans.activate(OTHER_TENANT, 'wa-ai-lite', id, 'pay-after-trial');
+    expect(await plans.current(id)).toBeNull();
+    await plans.activate(OTHER_TENANT, 'wa-ai-lite', id, 'pay-first');
     expect(await plans.current(id)).toMatchObject({ plan_slug: 'wa-ai-lite', source: 'purchase' });
+    await expect(plans.assertPurchasable(OTHER_TENANT, 'wa-ai-topup-1000', id)).resolves.toBeUndefined();
     await db.exec('UPDATE wa_ai_plan SET ends_at = ? WHERE account_id = ?', [new Date(Date.now() - 1000), id]);
     await plans.onApproved({ id, tenant_id: OTHER_TENANT });
     expect(await plans.current(id)).toBeNull();
@@ -393,7 +391,7 @@ const sent: Array<{ to: string; msg: any }> = [];
     expect(await plans.current(live)).toMatchObject({ plan_slug: 'wa-ai-lite', source: 'setup', replies: 1500 });
     expect(await plans.current(later)).toBeNull();
     expect(await plans.waitingSetupMonths(TENANT_S)).toBe(1);
-    // Approval starts the waiting month instead of the trial
+    // Approval starts the waiting month
     await plans.onApproved({ id: later, tenant_id: TENANT_S });
     expect(await plans.current(later)).toMatchObject({ plan_slug: 'wa-ai-lite', source: 'setup' });
     expect(await plans.waitingSetupMonths(TENANT_S)).toBe(0);
@@ -549,6 +547,10 @@ const sent: Array<{ to: string; msg: any }> = [];
     const waiting = await approvals.list('pending');
     expect(waiting.find(r => r.id === CLASS_ACCOUNT)).toMatchObject({ tenant_id: TENANT, label: 'Bright Classes', assistant_type: 'enquiries', numbers_in_business: 2 });
     await approvals.approve(SUPER_ADMIN, CLASS_ACCOUNT, { monthly_budget_usd: 5 });
+    // Approval gives no free replies; the class number gets its own package
+    expect(await plans.current(CLASS_ACCOUNT)).toBeNull();
+    await approvals.grantPackage(SUPER_ADMIN, CLASS_ACCOUNT, 'wa-ai-starter');
+    expect(await plans.current(CLASS_ACCOUNT)).toMatchObject({ plan_slug: 'wa-ai-starter', source: 'admin', replies: 500 });
     await admin.saveSettings(TENANT, {
       ai_enabled: true, reply_mode: 'auto', business_notes: 'Grade 10 and 11 maths, Saturdays 8-12 in Panadura. Fee Rs. 2,500 a month.',
     }, CLASS_ACCOUNT);

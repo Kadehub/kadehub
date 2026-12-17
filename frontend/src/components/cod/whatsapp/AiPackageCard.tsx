@@ -38,14 +38,14 @@ export default function AiPackageCard({ accountId, state, live, onPaid }: {
   }, []);
 
   const { current, upcoming, offers } = state;
-  const paid = current && current.source !== 'trial' ? current : null;
+  const paid = current;
   const currentReplies = paid ? offers.plans.find(p => p.slug === paid.plan_slug)?.replies ?? 0 : 0;
   const buy = (item: Omit<CheckoutItem, 'cycle' | 'recurring'>, recurring = true) => setCheckout({ ...item, cycle: 'monthly', recurring });
 
   return (
     <Card className="xl:col-span-2"
       title={<span className="inline-flex items-center gap-2"><Sparkles className="h-4 w-4 text-amber-500" /> {t('wa.pkg.title')}</span>}
-      action={current ? <Badge tone={current.left <= 0 ? 'red' : current.source === 'trial' ? 'amber' : 'green'}>{current.source === 'trial' ? t('wa.pkg.trial') : current.name}</Badge> : undefined}>
+      action={current ? <Badge tone={current.left <= 0 ? 'red' : 'green'}>{current.name}</Badge> : undefined}>
       <div className="space-y-4">
         {current ? (
           <div className="space-y-1.5">
@@ -55,7 +55,7 @@ export default function AiPackageCard({ accountId, state, live, onPaid }: {
               <div className={cn('h-full rounded-full', meterTone(current))} style={{ width: `${Math.min(100, (current.used / Math.max(1, current.limit)) * 100)}%` }} />
             </div>
             <p className="text-xs text-ink-500">
-              {t(current.source === 'trial' ? 'wa.pkg.trialEnds' : 'wa.pkg.ends', { date: formatDate(current.ends_at, t.locale) })}
+              {t('wa.pkg.ends', { date: formatDate(current.ends_at, t.locale) })}
               {current.extra > 0 && ` · ${t('wa.pkg.extraIncluded', { replies: current.extra })}`}
             </p>
             {current.left <= 0 && <p role="alert" className="rounded-lg bg-red-50 px-3 py-2 text-sm text-red-900">{t('wa.pkg.usedUp')}</p>}
@@ -65,7 +65,6 @@ export default function AiPackageCard({ accountId, state, live, onPaid }: {
             <p className="font-semibold">{live ? t('wa.pkg.noneTitle') : t('wa.pkg.notLiveTitle')}</p>
             <p>{live ? t('wa.pkg.noneBody')
               : state.setup_months_waiting > 0 ? t('wa.pkg.setupWaiting')
-              : !state.trial_used && offers.trial.replies > 0 ? t('wa.pkg.trialOnApproval', { replies: offers.trial.replies, days: offers.trial.days })
               : t('wa.pkg.notLiveBody')}</p>
           </div>
         )}

@@ -51,7 +51,7 @@ const PACKAGES: { slug: string; label: string; plan: boolean }[] = [
   { slug: 'wa-ai-business', label: 'AI Business: 10,000 replies a month (LKR 20,000)', plan: true },
   { slug: 'wa-ai-topup-1000', label: '+1,000 replies on the running package (LKR 2,500)', plan: false },
 ];
-const SOURCE_LABEL: Record<string, string> = { trial: 'free trial', purchase: 'paid', setup: 'setup month', admin: 'given by KadeHub', topup: 'replies bought' };
+const SOURCE_LABEL: Record<string, string> = { purchase: 'paid', setup: 'setup month', admin: 'given by KadeHub', topup: 'replies bought' };
 
 type Effort = 'low' | 'medium' | 'high';
 const EFFORT_LABEL: Record<Effort, string> = { low: 'Fast', medium: 'Balanced (recommended)', high: 'Most careful' };
@@ -110,7 +110,7 @@ export default function WhatsAppApprovalsPage() {
     setMaxReplies(String(row.max_replies_per_hour));
     setModel(row.model);
     setNote('');
-    setPkgSlug(row.ai_package && row.ai_package.source !== 'trial' && PACKAGES.some(p => p.slug === row.ai_package!.slug) ? row.ai_package.slug : PACKAGES[1].slug);
+    setPkgSlug(row.ai_package && PACKAGES.some(p => p.slug === row.ai_package!.slug) ? row.ai_package.slug : PACKAGES[1].slug);
     setMonths('1');
   };
 
@@ -265,7 +265,7 @@ export default function WhatsAppApprovalsPage() {
               <p className="text-sm text-ink-500">
                 KadeHub checks <strong>{action.row.display_phone || action.row.phone_number_id}</strong> with Meta again and subscribes the business&apos;s app to it.
                 Customer messages start arriving straight away. The owner switches the AI on when they are ready.
-                A new number gets its free trial (or a paid setup month waiting for this business) when you approve it.
+                There is no free trial: the AI replies only once the number has a package (a paid setup month waiting for this business starts now).
               </p>
             )}
             <div>
@@ -303,7 +303,7 @@ export default function WhatsAppApprovalsPage() {
             <div>
               <label className="block text-sm font-medium text-ink-700 mb-1" htmlFor="wa-pkg">Package</label>
               <select id="wa-pkg" value={pkgSlug} onChange={e => setPkgSlug(e.target.value)} className={inputCls}>
-                {PACKAGES.filter(p => p.plan || (action.row.ai_package && action.row.ai_package.source !== 'trial')).map(p => <option key={p.slug} value={p.slug}>{p.label}</option>)}
+                {PACKAGES.filter(p => p.plan || action.row.ai_package).map(p => <option key={p.slug} value={p.slug}>{p.label}</option>)}
               </select>
             </div>
             {PACKAGES.find(p => p.slug === pkgSlug)?.plan && (

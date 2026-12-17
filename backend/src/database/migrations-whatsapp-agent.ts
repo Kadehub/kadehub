@@ -1,6 +1,5 @@
 import { DataSource } from 'typeorm';
 import type { Migration } from './migrations';
-import { WA_TRIAL } from '../modules/whatsapp-agent/wa-packages';
 
 /**
  * Schema for the COD WhatsApp AI assistant (tables prefixed wa_). Works on Postgres (production) and MySQL/MariaDB (local).
@@ -300,7 +299,7 @@ export const WHATSAPP_AGENT_MIGRATIONS: Migration[] = [
      *   wa_ai_plan   one row per number per package period. account_id NULL is a paid setup month waiting for a number
      *                to be approved. payment_ref is unique, so a payment applies once (several rows per payment add #n)
      *   wa_ai_topup  extra replies bought for the period running then
-     * Numbers already live get the free trial, so their assistant keeps answering while the owner picks a package.
+     * There is no free trial: a number's AI answers only while a package runs (a super admin can give one).
      */
     id: '504_whatsapp_ai_packages',
     up: async (ds, dialect) => {
@@ -311,7 +310,7 @@ export const WHATSAPP_AGENT_MIGRATIONS: Migration[] = [
           tenant_id: same('INT NOT NULL'),
           account_id: same('INT NULL'),
           plan_slug: same('VARCHAR(40) NOT NULL'),
-          // trial | purchase | setup | admin | topup
+          // purchase | setup | admin | topup
           source: same('VARCHAR(12) NOT NULL'),
           replies: same('INT NOT NULL DEFAULT 0'),
           extra_replies: same('INT NOT NULL DEFAULT 0'),
@@ -338,18 +337,6 @@ export const WHATSAPP_AGENT_MIGRATIONS: Migration[] = [
           granted_by: same('INT NULL'),
           created_at: C.tsNow,
         });
-      }
-      if (WA_TRIAL.days && WA_TRIAL.replies) {
-        const now = new Date();
-        const ends = new Date(now.getTime() + WA_TRIAL.days * 86_400_000);
-        const p = (i: number) => (pg ? `$${i}` : '?');
-        await ds.query(
-          `INSERT INTO wa_ai_plan (tenant_id, account_id, plan_slug, source, replies, starts_at, ends_at, payment_ref)
-           SELECT a.tenant_id, a.id, 'trial', 'trial', ${p(1)}, ${p(2)}, ${p(3)}, ${pg ? "'trial-' || a.id" : "CONCAT('trial-', a.id)"}
-             FROM wa_account a
-            WHERE a.approval_status = 'approved' AND NOT EXISTS (SELECT 1 FROM wa_ai_plan x WHERE x.account_id = a.id)`,
-          [WA_TRIAL.replies, now, ends],
-        );
       }
     },
     down: async ds => {

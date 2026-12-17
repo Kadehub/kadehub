@@ -30,14 +30,12 @@ KadeHub sells the assistant **per WhatsApp number per month, by AI replies**. On
 | AI Standard | 4,000 | 10,000 |
 | AI Business | 10,000 | 20,000 |
 | Top-up | +1,000 on the running month | 2,500 |
-| Done-for-you setup | includes the first month of AI Lite for up to 2 numbers | 35,000 once |
 
-A business pays its COD plan (by orders) plus one AI package per number. Definitions are in `wa-packages.ts`; the packages live in the shared `package` table (product `cod`, seeded by `104_cod_whatsapp_ai_packages`), so prices can be changed in **Super admin → Packages** and they are sold through the existing bank-slip and OnePay checkout. Reply counts come from the code.
+A business pays its COD plan (by orders) plus one AI package per number. The one-time LKR 35,000 **KadeHub setup** (KadeHub's team sets up the account: business details, products, couriers, WhatsApp numbers and the assistant's notes) is a COD package on the Billing page (`KADEHUB_SETUP` in `cod-plans.ts`, migration `105_cod_kadehub_setup`). It is setup work only: no plan, orders or AI replies come with it, paying it emails `SUPER_ADMIN_EMAIL`, and it can be bought once. Definitions are in `wa-packages.ts`; the packages live in the shared `package` table (product `cod`, seeded by `104_cod_whatsapp_ai_packages`), so prices can be changed in **Super admin → Packages** and they are sold through the existing bank-slip and OnePay checkout. Reply counts come from the code.
 
 - **Buying.** The owner buys in **WhatsApp → Settings → AI package for this number**. The checkout carries the number (`wa_account_id`), and `BillingService.activateSubscription` hands WhatsApp packages to `WaPlans.activate` instead of changing the COD plan. A bank slip waits for super admin approval as usual. A slip for an AI package does not block a COD plan slip, or the other way round.
 - **Rules.** Packages can be bought for approved numbers only. The same or a smaller package bought while one runs starts when it ends (a renewal). A bigger one starts now, and renewals already paid for move back behind it. A top-up adds to the period running now and needs a paid package. Every payment applies once (unique `payment_ref`), so the OnePay webhook and the return page can't add it twice.
 - **No free trial.** A number's AI replies only while a package runs. Approval alone gives no replies, and numbers already live when packages arrived get none either: the owner buys a package, or a super admin gives one.
-- **Setup.** Approved numbers start their setup month at once; the rest of the months wait (`account_id` NULL) and start the day KadeHub approves the business's next number.
 - **Running out.** With no package running, or every reply used, the AI doesn't reply and the chat is flagged for a person (like the budget). The owner gets one email at 90% and one when the replies are used up. The USD budget stays as KadeHub's safety cap on Claude spend.
 - **Super admin.** Each live number's card shows its package and usage. **AI package** gives a package or a top-up paid outside the checkout, or a goodwill month (audited as `whatsapp.ai_package`).
 

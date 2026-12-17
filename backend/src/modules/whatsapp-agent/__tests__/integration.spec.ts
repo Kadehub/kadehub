@@ -370,31 +370,16 @@ const sent: Array<{ to: string; msg: any }> = [];
     await store.updateAccount(id, { approval_status: 'approved' });
     await expect(plans.assertPurchasable(OTHER_TENANT, 'wa-ai-lite', id)).resolves.toBeUndefined();
     await expect(plans.assertPurchasable(OTHER_TENANT, 'wa-ai-topup-1000', id)).rejects.toThrow(/Buy a package first/);
-    // No free trial: approval alone gives no replies, now or after a package ends
-    await plans.onApproved({ id, tenant_id: OTHER_TENANT });
+    // No free trial: an approved number has no replies until a package is bought, and none once it ends
     expect(await plans.current(id)).toBeNull();
     await plans.activate(OTHER_TENANT, 'wa-ai-lite', id, 'pay-first');
     expect(await plans.current(id)).toMatchObject({ plan_slug: 'wa-ai-lite', source: 'purchase' });
     await expect(plans.assertPurchasable(OTHER_TENANT, 'wa-ai-topup-1000', id)).resolves.toBeUndefined();
     await db.exec('UPDATE wa_ai_plan SET ends_at = ? WHERE account_id = ?', [new Date(Date.now() - 1000), id]);
-    await plans.onApproved({ id, tenant_id: OTHER_TENANT });
     expect(await plans.current(id)).toBeNull();
-  });
-
-  it('setup gives live numbers their first month now and keeps the rest for the next number approved', async () => {
-    const TENANT_S = 20;
-    const live = await store.createAccount(TENANT_S, { label: 'Shop', assistant_type: 'shop' });
-    await store.updateAccount(live, { approval_status: 'approved' });
-    const later = await store.createAccount(TENANT_S, { label: 'Class', assistant_type: 'enquiries' });
-    await plans.activate(TENANT_S, 'wa-ai-setup', null, 'pay-setup');
-    await plans.activate(TENANT_S, 'wa-ai-setup', null, 'pay-setup');
-    expect(await plans.current(live)).toMatchObject({ plan_slug: 'wa-ai-lite', source: 'setup', replies: 1500 });
-    expect(await plans.current(later)).toBeNull();
-    expect(await plans.waitingSetupMonths(TENANT_S)).toBe(1);
-    // Approval starts the waiting month
-    await plans.onApproved({ id: later, tenant_id: TENANT_S });
-    expect(await plans.current(later)).toMatchObject({ plan_slug: 'wa-ai-lite', source: 'setup' });
-    expect(await plans.waitingSetupMonths(TENANT_S)).toBe(0);
+    // The one-time KadeHub setup is not a WhatsApp AI package
+    await plans.activate(OTHER_TENANT, 'kadehub-setup', id, 'pay-setup');
+    expect(await plans.current(id)).toBeNull();
   });
 
   it('marks a message failed when the 24-hour window has passed', async () => {

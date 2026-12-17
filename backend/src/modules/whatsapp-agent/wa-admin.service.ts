@@ -137,7 +137,7 @@ export class WaAdminService {
       usage: { month: colomboMonth(), cost_usd: Number(spend.toFixed(2)), budget_usd: a.monthly_budget_usd, ai_replies_sent: Number(replies?.n ?? 0) },
       ai_available: this.engine.aiConfigured(),
       // The number's AI package (replies a month), and what can be bought for it
-      ai_package: { ...(await this.plans.view(tenantId, a.id)), offers: await this.plans.catalogue() },
+      ai_package: { ...(await this.plans.view(a.id)), offers: await this.plans.catalogue() },
     };
   }
 

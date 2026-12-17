@@ -1,7 +1,7 @@
 import type { DataSource } from 'typeorm';
 import type { Migration } from './migrations';
 import { tableExists } from './migration-utils';
-import { COD_PLANS, COD_TOPUP } from '../modules/cod/cod-plans';
+import { COD_PLANS, COD_TOPUP, KADEHUB_SETUP } from '../modules/cod/cod-plans';
 import { WA_PACKAGE_SEEDS } from '../modules/whatsapp-agent/wa-packages';
 import { COD_ORDER_MIGRATIONS } from './migrations-cod-orders';
 import { COD_EXPENSE_MIGRATIONS } from './migrations-cod-expenses';
@@ -193,6 +193,21 @@ export const COD_MIGRATIONS: Migration[] = [
           sort_order: pkg.sort_order, is_popular: false, is_active: true,
         });
       }
+    },
+  },
+  {
+    // The LKR 35,000 setup is a one-time KadeHub setup (setup work only), not part of the WhatsApp AI packages.
+    // 104 seeded it as 'wa-ai-setup' on some databases: rename that row, else add it.
+    id: '105_cod_kadehub_setup',
+    up: async (ds, dialect) => {
+      const pg = dialect === 'postgres';
+      const p = (i: number) => (pg ? `$${i}` : '?');
+      await ds.query(`UPDATE package SET slug = ${p(1)}, name = ${p(2)}, description = ${p(3)}, sort_order = ${p(4)} WHERE slug = 'wa-ai-setup'`,
+        [KADEHUB_SETUP.slug, KADEHUB_SETUP.name, KADEHUB_SETUP.description, KADEHUB_SETUP.sort_order]);
+      await seedCodPackage(ds, pg, {
+        slug: KADEHUB_SETUP.slug, name: KADEHUB_SETUP.name, description: KADEHUB_SETUP.description, price_monthly: KADEHUB_SETUP.price_lkr,
+        price_yearly: KADEHUB_SETUP.price_lkr, sort_order: KADEHUB_SETUP.sort_order, is_popular: false, is_active: true,
+      });
     },
   },
   // Orders + credit (ids 110-139), expenses (ids 140-169) and couriers (ids 170-179) live in their own files

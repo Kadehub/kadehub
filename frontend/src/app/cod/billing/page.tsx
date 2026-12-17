@@ -2,7 +2,7 @@
 
 import { useEffect, useState } from 'react';
 import toast from 'react-hot-toast';
-import { Check, Crown } from 'lucide-react';
+import { Check, Crown, Wrench } from 'lucide-react';
 import { MascotState } from '../../../components/brand/Mascot';
 import { useCod } from '../../../components/cod/CodContext';
 import { Badge, Button, Card, cn } from '../../../components/cod/ui';
@@ -15,18 +15,27 @@ import { type CodPlanOffer } from '../../../lib/cod/session';
 
 
 // cod.kadehub.com/billing — current plan, usage, Premium features and upgrades through the shared KadeHub checkout
+/** Same slug as KADEHUB_SETUP on the server. */
+const KADEHUB_SETUP_SLUG = 'kadehub-setup';
+
 export default function CodBillingPage() {
   const t = useT();
   const { me, refresh } = useCod();
   const [plans, setPlans] = useState<CodPlanOffer[] | null>(null);
   const [options, setOptions] = useState<PaymentOptions | null>(null);
   const [pendingSlip, setPendingSlip] = useState(false);
+  const [pendingSetup, setPendingSetup] = useState(false);
   const [cycle, setCycle] = useState<Cycle>('monthly');
   const [checkout, setCheckout] = useState<CheckoutItem | null>(null);
 
   const loadPending = () =>
     api.get<{ status: string; package?: { slug?: string } | null }[]>('/billing/bank-transfer/mine')
-      .then(r => setPendingSlip(r.data.some(x => x.status === 'pending' && !isWaPackageSlug(x.package?.slug)))).catch(() => {});
+      .then(r => {
+        // AI packages and the setup are checked out on their own, so their slips don't hold up a plan
+        const pending = r.data.filter(x => x.status === 'pending');
+        setPendingSlip(pending.some(x => !isWaPackageSlug(x.package?.slug) && x.package?.slug !== KADEHUB_SETUP_SLUG));
+        setPendingSetup(pending.some(x => x.package?.slug === KADEHUB_SETUP_SLUG));
+      }).catch(() => {});
 
   useEffect(() => {
     api.get<CodPlanOffer[]>('/cod/plans').then(r => setPlans(r.data)).catch(() => setPlans([]));
@@ -181,6 +190,34 @@ export default function CodBillingPage() {
         )}
         <p className="mt-3 text-xs text-ink-400">{t('bill.note')}</p>
       </div>
+
+      {me.setup && (
+        <section className="kh-card flex flex-wrap items-center justify-between gap-4 p-5">
+          <div className="max-w-xl">
+            <h2 className="flex items-center gap-2 font-bold text-ink-900"><Wrench size={16} /> {t('bill.setup.title')}</h2>
+            <p className="text-sm text-ink-600">{t('bill.setup.body')}</p>
+            <ul className="mt-2 space-y-1 text-sm text-ink-700">
+              {(['bill.setup.business', 'bill.setup.products', 'bill.setup.couriers', 'bill.setup.whatsapp'] as const).map(k => (
+                <li key={k} className="flex items-start gap-1.5"><Check size={14} className="mt-0.5 shrink-0 text-emerald-600" />{t(k)}</li>
+              ))}
+            </ul>
+            <p className="mt-2 text-xs text-ink-500">{t('bill.setup.separate')}</p>
+          </div>
+          <div className="text-right">
+            <p className="text-xl font-bold text-ink-900">{formatLKR(me.setup.price_lkr)}</p>
+            <p className="mb-2 text-xs text-ink-500">{t('bill.setup.once')}</p>
+            {me.setup.paid_at ? (
+              <Badge tone="green"><Check size={12} /> {t('bill.setup.paid', { date: formatDate(me.setup.paid_at, t.locale) })}</Badge>
+            ) : pendingSetup ? (
+              <p className="text-xs text-amber-800">{t('bill.setup.pending')}</p>
+            ) : (
+              <Button variant="outline" onClick={() => setCheckout({
+                package_id: me.setup!.package_id, title: t('bill.setup.title'), amount: me.setup!.price_lkr, cycle: 'monthly', recurring: false,
+              })}>{t('bill.setup.buy')}</Button>
+            )}
+          </div>
+        </section>
+      )}
 
       {checkout && (
         <Checkout item={checkout} options={options} onClose={() => setCheckout(null)}

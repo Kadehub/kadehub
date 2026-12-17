@@ -51,7 +51,7 @@ const PACKAGES: { slug: string; label: string; plan: boolean }[] = [
   { slug: 'wa-ai-business', label: 'AI Business: 10,000 replies a month (LKR 20,000)', plan: true },
   { slug: 'wa-ai-topup-1000', label: '+1,000 replies on the running package (LKR 2,500)', plan: false },
 ];
-const SOURCE_LABEL: Record<string, string> = { purchase: 'paid', setup: 'setup month', admin: 'given by KadeHub', topup: 'replies bought' };
+const SOURCE_LABEL: Record<string, string> = { purchase: 'paid', admin: 'given by KadeHub', topup: 'replies bought' };
 
 type Effort = 'low' | 'medium' | 'high';
 const EFFORT_LABEL: Record<Effort, string> = { low: 'Fast', medium: 'Balanced (recommended)', high: 'Most careful' };
@@ -265,7 +265,7 @@ export default function WhatsAppApprovalsPage() {
               <p className="text-sm text-ink-500">
                 KadeHub checks <strong>{action.row.display_phone || action.row.phone_number_id}</strong> with Meta again and subscribes the business&apos;s app to it.
                 Customer messages start arriving straight away. The owner switches the AI on when they are ready.
-                There is no free trial: the AI replies only once the number has a package (a paid setup month waiting for this business starts now).
+                There is no free trial: the AI replies only once the number has a package.
               </p>
             )}
             <div>

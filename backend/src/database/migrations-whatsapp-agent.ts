@@ -296,8 +296,7 @@ export const WHATSAPP_AGENT_MIGRATIONS: Migration[] = [
   {
     /**
      * WhatsApp AI packages, sold per number by AI replies a month (see wa-packages.ts):
-     *   wa_ai_plan   one row per number per package period. account_id NULL is a paid setup month waiting for a number
-     *                to be approved. payment_ref is unique, so a payment applies once (several rows per payment add #n)
+     *   wa_ai_plan   one row per number per package period. payment_ref is unique, so a payment applies once
      *   wa_ai_topup  extra replies bought for the period running then
      * There is no free trial: a number's AI answers only while a package runs (a super admin can give one).
      */
@@ -310,7 +309,7 @@ export const WHATSAPP_AGENT_MIGRATIONS: Migration[] = [
           tenant_id: same('INT NOT NULL'),
           account_id: same('INT NULL'),
           plan_slug: same('VARCHAR(40) NOT NULL'),
-          // purchase | setup | admin | topup
+          // purchase | admin | topup
           source: same('VARCHAR(12) NOT NULL'),
           replies: same('INT NOT NULL DEFAULT 0'),
           extra_replies: same('INT NOT NULL DEFAULT 0'),

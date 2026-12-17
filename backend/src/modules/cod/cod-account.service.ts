@@ -9,7 +9,8 @@ import { Tenant } from '../../database/entities/tenant.entity';
 import { CodBusiness } from '../../database/entities/cod-business.entity';
 import { CodOrder } from '../../database/entities/cod-order.entity';
 import { CodOrderTopup } from '../../database/entities/cod-order-topup.entity';
-import { COD_FREE_PLAN, COD_ORDER_GRACE, COD_PLANS, COD_TOPUP, COD_TOPUP_PLAN_SLUG, codPlanBySlug, CodPlanDef } from './cod-plans';
+import { PaymentTransaction } from '../../database/entities/payment-transaction.entity';
+import { COD_FREE_PLAN, COD_ORDER_GRACE, COD_PLANS, COD_TOPUP, COD_TOPUP_PLAN_SLUG, KADEHUB_SETUP, codPlanBySlug, CodPlanDef } from './cod-plans';
 import { colomboMonthKey, startOfColomboMonth } from './cod-analytics';
 import { UpdateCodBusinessDto, ChangePasswordDto } from './cod.dto';
 
@@ -43,6 +44,7 @@ export class CodAccountService {
     @InjectRepository(CodBusiness) private businessRepo: Repository<CodBusiness>,
     @InjectRepository(CodOrder) private orderRepo: Repository<CodOrder>,
     @InjectRepository(CodOrderTopup) private topupRepo: Repository<CodOrderTopup>,
+    @InjectRepository(PaymentTransaction) private txRepo: Repository<PaymentTransaction>,
   ) {}
 
   /** Null when the tenant never turned COD on. */
@@ -105,6 +107,7 @@ export class CodAccountService {
         orders_grace: limit.total === null ? 0 : COD_ORDER_GRACE,
       },
       topup: await this.topupOffer(state),
+      setup: await this.setupOffer(user.tenant_id),
     };
   }
 
@@ -193,6 +196,14 @@ export class CodAccountService {
     const topups = rows.reduce((sum, r) => sum + r.orders, 0);
     const base = state.plan.max_orders_per_month;
     return { total: base === null ? null : base + topups, topups };
+  }
+
+  /** The one-time KadeHub setup, and when it was paid (then it isn't sold again). */
+  private async setupOffer(tenantId: number) {
+    const pkg = await this.packageRepo.findOne({ where: { slug: KADEHUB_SETUP.slug, is_active: true } });
+    if (!pkg) return null;
+    const paid = await this.txRepo.findOne({ where: { tenant_id: tenantId, package_id: pkg.id, status: 'completed' } });
+    return { package_id: pkg.id, price_lkr: Number(pkg.price_monthly), paid_at: paid?.created_at ?? null };
   }
 
   /** The +100 orders top-up, offered only on a paid, current top plan — smaller plans upgrade instead. */

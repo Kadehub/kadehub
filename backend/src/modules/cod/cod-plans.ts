@@ -63,6 +63,16 @@ export const COD_TOPUP = {
   orders: 100, price_lkr: 5000, sort_order: 199,
 } as const;
 
+/**
+ * One-time KadeHub setup: KadeHub staff set the account up for the business (business details, products, couriers,
+ * WhatsApp numbers and the assistant's notes). Setup work only: no plan, orders or AI replies come with it.
+ * Sold as a hidden package; paying it changes nothing in the account by itself.
+ */
+export const KADEHUB_SETUP = {
+  slug: 'kadehub-setup', name: 'KadeHub setup', description: 'One-time KadeHub setup: we set up your account for you',
+  price_lkr: 35000, sort_order: 198,
+} as const;
+
 export function codPlanBySlug(slug: string | null | undefined): CodPlanDef {
   return COD_PLANS.find(p => p.slug === slug) ?? COD_FREE_PLAN;
 }

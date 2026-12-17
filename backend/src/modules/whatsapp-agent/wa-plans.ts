@@ -1,10 +1,10 @@
 import { BadRequestException, Injectable, NotFoundException, Optional } from '@nestjs/common';
 import { EaDb, SERVICE } from '../email-agent/ea-db';
-import { WA_AI_PLANS, WA_AI_SETUP, WA_AI_TOPUP, WA_PACKAGE_SEEDS, WaAiPlanDef, waPackageKind, waPlanBySlug } from './wa-packages';
+import { WA_AI_PLANS, WA_AI_TOPUP, WA_PACKAGE_SEEDS, WaAiPlanDef, waPackageKind, waPlanBySlug } from './wa-packages';
 import { WaNotifier } from './wa-notifier';
 
 /** Where a period came from. topup: replies bought with no package running. There is no free trial. */
-export type WaPeriodSource = 'purchase' | 'setup' | 'admin' | 'topup';
+export type WaPeriodSource = 'purchase' | 'admin' | 'topup';
 
 /** One number's AI package for one stretch of time (normally a month), and the replies used in it. */
 export interface WaPeriod {
@@ -74,12 +74,6 @@ export class WaPlans {
     return rows.map(toPeriod);
   }
 
-  /** Setup months paid for that wait for a number to go live. */
-  async waitingSetupMonths(tenantId: number): Promise<number> {
-    const [r] = await this.db.rows('SELECT COUNT(*) AS n FROM wa_ai_plan WHERE tenant_id = ? AND account_id IS NULL', [tenantId]);
-    return Number(r?.n ?? 0);
-  }
-
   /** The packages for sale, with the package ids the checkout needs. Empty if the package table isn't there. */
   async catalogue() {
     const slugs = WA_PACKAGE_SEEDS.map(s => s.slug);
@@ -91,16 +85,13 @@ export class WaPlans {
     return {
       plans: WA_AI_PLANS.map(p => ({ slug: p.slug, key: p.key, name: p.name, replies: p.replies, ...offer(p.slug, p.price_lkr) })),
       topup: { slug: WA_AI_TOPUP.slug, replies: WA_AI_TOPUP.replies, ...offer(WA_AI_TOPUP.slug, WA_AI_TOPUP.price_lkr) },
-      setup: { slug: WA_AI_SETUP.slug, numbers: WA_AI_SETUP.numbers, plan_slug: WA_AI_SETUP.plan_slug, ...offer(WA_AI_SETUP.slug, WA_AI_SETUP.price_lkr) },
     };
   }
 
   /** A number's package for its settings page. */
-  async view(tenantId: number, accountId: number) {
-    const [current, upcoming, waitingSetup] = await Promise.all([
-      this.current(accountId), this.upcoming(accountId), this.waitingSetupMonths(tenantId),
-    ]);
-    return { current, upcoming, setup_months_waiting: waitingSetup };
+  async view(accountId: number) {
+    const [current, upcoming] = await Promise.all([this.current(accountId), this.upcoming(accountId)]);
+    return { current, upcoming };
   }
 
   // ───────────── using replies ─────────────
@@ -123,7 +114,7 @@ export class WaPlans {
   /** Refuses a purchase that can't be applied (called before the customer pays). */
   async assertPurchasable(tenantId: number, slug: string, accountId: number | null | undefined) {
     const kind = waPackageKind(slug);
-    if (!kind || kind === 'setup') return;
+    if (!kind) return;
     if (!accountId) throw new BadRequestException('Choose the WhatsApp number this package is for.');
     const [a] = await this.db.rows('SELECT id, approval_status FROM wa_account WHERE id = ? AND tenant_id = ?', [accountId, tenantId]);
     if (!a) throw new NotFoundException('WhatsApp number not found');
@@ -141,7 +132,6 @@ export class WaPlans {
    *   plan   starts now; while a paid package runs, the same or a smaller one starts when it ends (a renewal) and a
    *          bigger one starts now (an upgrade, later renewals move back)
    *   topup  adds replies to the period running now
-   *   setup  the first month of AI Lite for up to two numbers: numbers already live start now, the rest when approved
    */
   async activate(tenantId: number, slug: string, accountId: number | null | undefined, ref: string,
     opts: { source?: 'purchase' | 'admin'; grantedBy?: number | null; months?: number; now?: Date } = {}) {
@@ -152,7 +142,6 @@ export class WaPlans {
     const months = Math.min(12, Math.max(1, Math.trunc(opts.months ?? 1)));
     const grantedBy = opts.grantedBy ?? null;
     await this.db.tx(SERVICE, async sql => {
-      if (kind === 'setup') return this.setup(sql, tenantId, ref, now);
       const account = await this.ownedAccount(sql, tenantId, accountId);
       if (!account) return;
       if (kind === 'topup') return this.topup(sql, tenantId, account, ref, source, grantedBy, now);
@@ -212,35 +201,5 @@ export class WaPlans {
       target = { id } as WaPeriod;
     }
     await sql.exec('UPDATE wa_ai_topup SET period_id = ? WHERE id = ?', [target.id, topupId]);
-  }
-
-  private async setup(sql: EaDb, tenantId: number, ref: string, now: Date) {
-    const live = await sql.rows(
-      `SELECT id FROM wa_account WHERE tenant_id = ? AND approval_status = 'approved' ORDER BY id LIMIT ${WA_AI_SETUP.numbers}`, [tenantId],
-    );
-    const def = waPlanBySlug(WA_AI_SETUP.plan_slug)!;
-    for (let i = 0; i < WA_AI_SETUP.numbers; i++) {
-      const monthRef = `${ref.slice(0, 96)}#${i + 1}`;
-      if (live[i]) {
-        await this.startPlan(sql, tenantId, Number(live[i].id), def, monthRef, 'setup', 1, null, now);
-      } else {
-        // Waits for the next number KadeHub approves (claimed in onApproved)
-        await sql.insertIgnore('wa_ai_plan', {
-          tenant_id: tenantId, account_id: null, plan_slug: def.slug, source: 'setup', replies: def.replies,
-          starts_at: null, ends_at: null, payment_ref: monthRef, granted_by: null,
-        }, 'payment_ref');
-      }
-    }
-  }
-
-  /** KadeHub approved the number: start a paid setup month waiting for this business, if there is one. No free trial. */
-  async onApproved(account: { id: number; tenant_id: number }, now = new Date()) {
-    if ((await this.current(account.id, now)) || (await this.upcoming(account.id, now)).length) return;
-    const [waiting] = await this.db.rows('SELECT id, replies FROM wa_ai_plan WHERE tenant_id = ? AND account_id IS NULL ORDER BY id LIMIT 1', [account.tenant_id]);
-    if (waiting) {
-      const won = await this.db.exec('UPDATE wa_ai_plan SET account_id = ?, starts_at = ?, ends_at = ? WHERE id = ? AND account_id IS NULL',
-        [account.id, now, addMonths(now, 1), waiting.id]);
-      if (won) return;
-    }
   }
 }

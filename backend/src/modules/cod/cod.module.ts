@@ -6,6 +6,7 @@ import { User } from '../../database/entities/user.entity';
 import { Tenant } from '../../database/entities/tenant.entity';
 import { CodBusiness } from '../../database/entities/cod-business.entity';
 import { CodOrderTopup } from '../../database/entities/cod-order-topup.entity';
+import { PaymentTransaction } from '../../database/entities/payment-transaction.entity';
 import { CodItem } from '../../database/entities/cod-item.entity';
 import { CodExpense } from '../../database/entities/cod-expense.entity';
 import { CodOrder } from '../../database/entities/cod-order.entity';
@@ -36,7 +37,7 @@ import { CodSettlementsService } from './cod-settlements.service';
   imports: [TypeOrmModule.forFeature([
     Subscription, Package, User, Tenant, CodBusiness, CodItem, CodExpense, CodOrder, CodOrderItem, AuditLog,
     CodPersonalExpense, CodPersonalSettings, CodCreditPayment, CodOrderTopup, CodCourier,
-    CodCourierAccount, CodShipmentEvent, CodRemittance, CodRemittanceLine,
+    CodCourierAccount, CodShipmentEvent, CodRemittance, CodRemittanceLine, PaymentTransaction,
   ])],
   controllers: [
     CodPublicController, CodAccountController, CodCouriersController, CodSettlementsController, CodCouriersAdminController, CodController,

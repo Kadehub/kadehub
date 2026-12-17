@@ -9,7 +9,7 @@ import { PaymentTransaction } from '../../database/entities/payment-transaction.
 import { Tenant } from '../../database/entities/tenant.entity';
 import { User } from '../../database/entities/user.entity';
 import { CodOrderTopup } from '../../database/entities/cod-order-topup.entity';
-import { COD_TOPUP, COD_TOPUP_PLAN_SLUG } from '../cod/cod-plans';
+import { COD_TOPUP, COD_TOPUP_PLAN_SLUG, KADEHUB_SETUP } from '../cod/cod-plans';
 import { colomboMonthKey } from '../cod/cod-analytics';
 import { EaDb } from '../email-agent/ea-db';
 import { WaPlans } from '../whatsapp-agent/wa-plans';
@@ -82,6 +82,7 @@ export class BillingService {
    */
   private slipGroup(pkg: Package | null | undefined) {
     const product = pkg?.product ?? DEFAULT_PRODUCT;
+    if (pkg?.slug === KADEHUB_SETUP.slug) return `${product}:setup`;
     return waPackageKind(pkg?.slug) ? `${product}:whatsapp-ai` : product;
   }
 
@@ -97,6 +98,24 @@ export class BillingService {
     const planName = pkg?.name || (tx.metadata?.type === 'registration_fee' ? 'Registration Fee' : 'Subscription');
     if (tx.metadata?.type !== 'registration_fee') {
       await this.emailService.notifySubscription(shopName, planName, Number(tx.amount), email);
+    }
+  }
+
+  /** A business paid for KadeHub setup: KadeHub's super admin gets in touch and does the work. Best effort. */
+  private async notifySetupPaid(tx: PaymentTransaction) {
+    const to = process.env.SUPER_ADMIN_EMAIL || process.env.SMTP_USER;
+    if (!to) return;
+    try {
+      const { shopName, email } = await this.getShopContact(tx.tenant_id);
+      const esc = (v: unknown) => String(v ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]!));
+      await this.emailService.send(to, `KadeHub setup paid: ${shopName}`,
+        `<div style="font-family:sans-serif;max-width:520px">
+          <h2 style="color:#00796B">KadeHub setup paid</h2>
+          <p><strong>${esc(shopName)}</strong> (tenant #${tx.tenant_id}${email ? `, ${esc(email)}` : ''}) paid LKR ${Number(tx.amount).toLocaleString('en-US')} for KadeHub setup.</p>
+          <p>Reference: ${esc(tx.gateway_ref)}. Contact them to set up their account.</p>
+        </div>`);
+    } catch (err: any) {
+      this.logger.warn(`Setup paid email failed for tenant #${tx.tenant_id}: ${err?.message || err}`);
     }
   }
 
@@ -746,6 +765,11 @@ export class BillingService {
   private async assertCanBuy(tenantId: number, pkg: Package, waAccountId?: number) {
     if (pkg.product === 'cod' && !pkg.is_active) throw new BadRequestException('This plan is no longer available. Please choose another plan.');
     if (waPackageKind(pkg.slug)) return this.waPlans.assertPurchasable(tenantId, pkg.slug, waAccountId);
+    if (pkg.slug === KADEHUB_SETUP.slug) {
+      const paid = await this.txRepo.findOne({ where: { tenant_id: tenantId, package_id: pkg.id, status: 'completed' } });
+      if (paid) throw new BadRequestException('KadeHub setup is already paid for this account.');
+      return;
+    }
     if (pkg.slug !== COD_TOPUP.slug) return;
     const subs = await this.subRepo.find({ where: { tenant_id: tenantId, product: 'cod', status: 'active', payment_status: 'paid' } });
     const now = Date.now();
@@ -763,6 +787,12 @@ export class BillingService {
       relations: ['modules'],
     });
     if (!pkg) return;
+
+    // KadeHub setup is work KadeHub staff do: tell them, and leave the plan as it is
+    if (pkg.slug === KADEHUB_SETUP.slug) {
+      await this.notifySetupPaid(tx);
+      return;
+    }
 
     // A WhatsApp AI package or top-up belongs to one WhatsApp number and leaves the COD plan as it is
     if (waPackageKind(pkg.slug)) {

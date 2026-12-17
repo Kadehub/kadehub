@@ -4,7 +4,7 @@
  * The business pays Meta for WhatsApp itself; these prices cover the Claude cost KadeHub pays, with margin.
  *
  * Each package lives in the shared `package` table (product 'cod', hidden from the COD plan list, like the order top-up)
- * so the existing bank-transfer and OnePay checkout sells it. No imports here: migrations read this file.
+ * so the existing bank-transfer and OnePay checkout sells it. The one-time KadeHub setup is a COD package (KADEHUB_SETUP), not one of these. No imports here: migrations read this file.
  */
 
 export interface WaAiPlanDef {
@@ -31,16 +31,7 @@ export const WA_AI_TOPUP = {
   replies: 1000, price_lkr: 2500, sort_order: 304,
 };
 
-/**
- * Done-for-you setup: KadeHub connects the business's numbers and writes the assistant's notes. Includes the first
- * month of WA_AI_SETUP.plan_slug on up to `numbers` numbers; each month starts when that number goes live.
- */
-export const WA_AI_SETUP = {
-  slug: 'wa-ai-setup', name: 'WhatsApp AI setup', description: 'KadeHub sets up your WhatsApp AI, with the first month of AI Lite for up to two numbers',
-  price_lkr: 35000, plan_slug: 'wa-ai-lite', numbers: 2, sort_order: 305,
-};
-
-export type WaPackageKind = 'plan' | 'topup' | 'setup';
+export type WaPackageKind = 'plan' | 'topup';
 
 export function waPlanBySlug(slug: string | null | undefined): WaAiPlanDef | null {
   return WA_AI_PLANS.find(p => p.slug === slug) ?? null;
@@ -50,7 +41,6 @@ export function waPlanBySlug(slug: string | null | undefined): WaAiPlanDef | nul
 export function waPackageKind(slug: string | null | undefined): WaPackageKind | null {
   if (!slug) return null;
   if (slug === WA_AI_TOPUP.slug) return 'topup';
-  if (slug === WA_AI_SETUP.slug) return 'setup';
   return waPlanBySlug(slug) ? 'plan' : null;
 }
 
@@ -58,5 +48,4 @@ export function waPackageKind(slug: string | null | undefined): WaPackageKind | 
 export const WA_PACKAGE_SEEDS = [
   ...WA_AI_PLANS.map(p => ({ slug: p.slug, name: p.name, description: p.description, price_lkr: p.price_lkr, sort_order: p.sort_order })),
   { slug: WA_AI_TOPUP.slug, name: WA_AI_TOPUP.name, description: WA_AI_TOPUP.description, price_lkr: WA_AI_TOPUP.price_lkr, sort_order: WA_AI_TOPUP.sort_order },
-  { slug: WA_AI_SETUP.slug, name: WA_AI_SETUP.name, description: WA_AI_SETUP.description, price_lkr: WA_AI_SETUP.price_lkr, sort_order: WA_AI_SETUP.sort_order },
 ];

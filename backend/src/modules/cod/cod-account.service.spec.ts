@@ -1,6 +1,6 @@
 import { CodAccountService } from './cod-account.service';
 import { colomboMonthKey } from './cod-analytics';
-import { COD_PLANS, COD_TOPUP } from './cod-plans';
+import { COD_PLANS, COD_TOPUP, KADEHUB_SETUP } from './cod-plans';
 
 /** Repo stand-in: plain-equality `where`; `count` returns a fixed number (orders this month). */
 function memRepo(rows: any[] = [], count = 0) {
@@ -17,15 +17,16 @@ const DAY = 86_400_000;
 const packages = [
   ...COD_PLANS.map((p, i) => ({ id: i + 1, slug: p.slug, product: 'cod', is_active: !p.legacy, price_monthly: p.monthly_price_lkr })),
   { id: 99, slug: COD_TOPUP.slug, product: 'cod', is_active: true, price_monthly: COD_TOPUP.price_lkr },
+  { id: 98, slug: KADEHUB_SETUP.slug, product: 'cod', is_active: true, price_monthly: KADEHUB_SETUP.price_lkr },
 ];
 const pkgId = (slug: string) => packages.find(p => p.slug === slug)!.id;
 
-function setup(sub: Record<string, unknown> | null, opts: { orders?: number; topups?: number } = {}) {
+function setup(sub: Record<string, unknown> | null, opts: { orders?: number; topups?: number; payments?: any[] } = {}) {
   const subs = sub ? [{ tenant_id: 1, product: 'cod', status: 'active', payment_status: 'paid', started_at: new Date(), ...sub }] : [];
   const topups = Array.from({ length: opts.topups ?? 0 }, () => ({ tenant_id: 1, month: colomboMonthKey(), orders: COD_TOPUP.orders }));
   const svc = new CodAccountService(
     memRepo(subs) as any, memRepo(packages) as any, memRepo([{ id: 7 }]) as any, memRepo() as any,
-    memRepo() as any, memRepo([], opts.orders ?? 0) as any, memRepo(topups) as any,
+    memRepo() as any, memRepo([], opts.orders ?? 0) as any, memRepo(topups) as any, memRepo(opts.payments ?? []) as any,
   );
   return svc;
 }
@@ -52,6 +53,19 @@ describe('COD plan state', () => {
   it('only lists plans that are for sale', async () => {
     const keys = (await setup(null).plans()).map(p => p.key);
     expect(keys).toEqual(['free', 'growth', 'scale']);
+  });
+
+  it('offers the one-time KadeHub setup until it is paid', async () => {
+    const free = { package_id: pkgId('cod-free'), payment_status: 'trial' };
+    const user = { sub: 7, tenant_id: 1 } as any;
+    const before = (await setup(free).me(user)) as any;
+    expect(before.setup).toEqual({ package_id: 98, price_lkr: 35000, paid_at: null });
+    const paidAt = new Date('2026-12-01T00:00:00Z');
+    const after = (await setup(free, { payments: [
+      { tenant_id: 1, package_id: 98, status: 'pending', created_at: new Date() },
+      { tenant_id: 1, package_id: 98, status: 'completed', created_at: paidAt },
+    ] }).me(user)) as any;
+    expect(after.setup.paid_at).toBe(paidAt);
   });
 });
 

@@ -33,6 +33,8 @@ export interface CodMe {
   usage?: { orders_this_month: number; orders_limit: number | null; topup_orders: number; orders_grace: number };
   /** Extra orders for the rest of the month — only offered on a paid Scale plan. */
   topup?: CodTopupOffer | null;
+  /** One-time KadeHub setup (setup work only); paid_at once it is paid, and then it isn't sold again. */
+  setup?: { package_id: number; price_lkr: number; paid_at: string | null } | null;
 }
 
 export interface CodTopupOffer {

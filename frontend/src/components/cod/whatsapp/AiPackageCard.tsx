@@ -1,7 +1,7 @@
 'use client';
 
 import { useEffect, useState } from 'react';
-import { Check, Sparkles, Wrench } from 'lucide-react';
+import { Sparkles } from 'lucide-react';
 import { Badge, Button, Card, cn } from '../ui';
 import api from '../../../lib/api';
 import { useT } from '../../../lib/cod/i18n/client';
@@ -18,7 +18,7 @@ function meterTone(p: WaPeriod) {
 
 /**
  * One WhatsApp number's AI package: replies used this month, what is paid for next, and buying a package, extra replies
- * or the done-for-you setup through the COD checkout. Prices are per number per month; one AI reply is one answer the
+ * through the COD checkout. Prices are per number per month; one AI reply is one answer the
  * assistant writes, and customer messages and staff replies are free.
  */
 export default function AiPackageCard({ accountId, state, live, onPaid }: {
@@ -63,9 +63,7 @@ export default function AiPackageCard({ accountId, state, live, onPaid }: {
         ) : (
           <div role="status" className="rounded-lg bg-amber-50 px-3 py-2 text-sm text-amber-900">
             <p className="font-semibold">{live ? t('wa.pkg.noneTitle') : t('wa.pkg.notLiveTitle')}</p>
-            <p>{live ? t('wa.pkg.noneBody')
-              : state.setup_months_waiting > 0 ? t('wa.pkg.setupWaiting')
-              : t('wa.pkg.notLiveBody')}</p>
+            <p>{live ? t('wa.pkg.noneBody') : t('wa.pkg.notLiveBody')}</p>
           </div>
         )}
         {upcoming.map(u => (
@@ -108,25 +106,6 @@ export default function AiPackageCard({ accountId, state, live, onPaid }: {
           </div>
         )}
 
-        <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl bg-ink-50 p-4">
-          <div className="max-w-xl">
-            <p className="flex items-center gap-1.5 font-semibold text-ink-900"><Wrench className="h-4 w-4" /> {t('wa.pkg.setupTitle')}</p>
-            <p className="text-sm text-ink-600">{t('wa.pkg.setupBody', { numbers: offers.setup.numbers })}</p>
-            <ul className="mt-1.5 space-y-1 text-sm text-ink-700">
-              {(['wa.pkg.setup.connect', 'wa.pkg.setup.notes', 'wa.pkg.setup.month'] as const).map(k => (
-                <li key={k} className="flex items-start gap-1.5"><Check size={14} className="mt-0.5 shrink-0 text-emerald-600" />{t(k, { numbers: offers.setup.numbers })}</li>
-              ))}
-            </ul>
-          </div>
-          <div className="text-right">
-            <p className="text-xl font-bold text-ink-900">{formatLKR(offers.setup.price_lkr)}</p>
-            <p className="mb-2 text-xs text-ink-500">{t('wa.pkg.setupOnce')}</p>
-            <Button variant="outline" disabled={offers.setup.package_id === null || pendingSlip}
-              onClick={() => buy({ package_id: offers.setup.package_id!, title: t('wa.pkg.setupTitle'), amount: offers.setup.price_lkr }, false)}>
-              {t('wa.pkg.setupBuy')}
-            </Button>
-          </div>
-        </div>
         <p className="text-xs text-ink-400">{t('wa.pkg.metaNote')}</p>
       </div>
 

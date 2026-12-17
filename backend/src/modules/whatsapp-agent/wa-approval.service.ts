@@ -148,8 +148,6 @@ export class WaApprovalService {
     );
     if (!won) throw new ConflictException('This request changed while you were reviewing it. Reload and check it again.');
     await this.audit(admin, 'whatsapp.approve', a, { phone: info.display_phone ?? a.display_phone, ...l.applied, from: a.approval_status });
-    // A paid setup month waiting for this business starts now (there is no free trial: the AI needs a package)
-    await this.plans.onApproved(a);
     void this.notifier?.decided(a.tenant_id, 'approved', null, info.display_phone ?? a.display_phone);
     return { ok: true };
   }

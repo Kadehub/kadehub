@@ -8,6 +8,7 @@ import { WaJob, WaJobs } from './wa-jobs';
 import { runTurn, summarise, TurnMedia, UsageRecord, VISION_MIMES } from './wa-agent';
 import { dynamicContext, stableSystemPrompt } from './wa-prompts';
 import { ToolContext, toolsFor } from './wa-tools';
+import { WaPlans } from './wa-plans';
 import { colomboMonth, priceCart, PricedCart, Delivery, tidyReply, within24h } from './wa-pure';
 
 export const WA_AI_GATEWAY = Symbol('WA_AI_GATEWAY');
@@ -31,6 +32,7 @@ export class WaEngine {
     private store: WaStore,
     private jobs: WaJobs,
     @Inject(WA_AI_GATEWAY) private gateway: AiGateway,
+    private plans: WaPlans,
   ) {}
 
   aiConfigured() {
@@ -127,6 +129,17 @@ export class WaEngine {
       await handOver(`The AI sent ${recent} replies in the last hour and stopped. Please read the chat and reply.`);
       return;
     }
+    // The number's AI package: replies left this month (customers and staff replies are never counted)
+    const period = await this.plans.current(account.id);
+    if (!period) {
+      await this.store.updateChat(chat.id, { needs_attention: true, attention_reason: 'This number has no AI package running, so the AI did not reply. Please reply yourself, or choose an AI package in WhatsApp settings.' });
+      return;
+    }
+    if (period.used >= period.limit) {
+      await this.store.updateChat(chat.id, { needs_attention: true, attention_reason: `The AI used all ${period.limit} replies in this number's package and did not reply. Please reply yourself, or buy more replies in WhatsApp settings.` });
+      return;
+    }
+    // Safety cap on what KadeHub spends on Claude for the number, whatever the package
     if (!(await this.budgetLeft(account))) {
       await this.store.updateChat(chat.id, { needs_attention: true, attention_reason: 'The AI reached this month\'s budget and did not reply. Please reply yourself, or ask KadeHub to raise the budget.' });
       return;
@@ -180,6 +193,7 @@ export class WaEngine {
       }),
       history, pending, media, ctx, record,
     });
+    await this.plans.countReply(period);
 
     // Persist what the tools changed
     const patch: Record<string, unknown> = { answered_upto_id: lastPendingId };

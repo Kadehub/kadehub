@@ -1,7 +1,7 @@
 'use client';
 import { useCallback, useEffect, useState } from 'react';
 import toast from 'react-hot-toast';
-import { Check, MessageCircle, PauseCircle, SlidersHorizontal, X } from 'lucide-react';
+import { Check, Gift, MessageCircle, PauseCircle, SlidersHorizontal, X } from 'lucide-react';
 import api from '../../../lib/api';
 import Modal from '../../../components/ui/Modal';
 import { errMsg, inputCls } from '../../../components/super-admin/bits';
@@ -39,7 +39,19 @@ interface WaRequest {
   max_replies_per_hour: number;
   model: string;
   month_cost_usd: number;
+  /** The AI package running now (replies a month); null means the AI does not reply. */
+  ai_package: { slug: string; name: string; source: string; used: number; limit: number; starts_at: string; ends_at: string } | null;
 }
+
+/** Same as WA_AI_PLANS and WA_AI_TOPUP on the server (prices in LKR per number per month). */
+const PACKAGES: { slug: string; label: string; plan: boolean }[] = [
+  { slug: 'wa-ai-starter', label: 'AI Starter: 500 replies a month (LKR 2,500)', plan: true },
+  { slug: 'wa-ai-lite', label: 'AI Lite: 1,500 replies a month (LKR 5,000)', plan: true },
+  { slug: 'wa-ai-standard', label: 'AI Standard: 4,000 replies a month (LKR 10,000)', plan: true },
+  { slug: 'wa-ai-business', label: 'AI Business: 10,000 replies a month (LKR 20,000)', plan: true },
+  { slug: 'wa-ai-topup-1000', label: '+1,000 replies on the running package (LKR 2,500)', plan: false },
+];
+const SOURCE_LABEL: Record<string, string> = { trial: 'free trial', purchase: 'paid', setup: 'setup month', admin: 'given by KadeHub', topup: 'replies bought' };
 
 type Effort = 'low' | 'medium' | 'high';
 const EFFORT_LABEL: Record<Effort, string> = { low: 'Fast', medium: 'Balanced (recommended)', high: 'Most careful' };
@@ -51,8 +63,8 @@ const MODELS: { id: string; label: string }[] = [
 ];
 const modelName = (id: string) => MODELS.find(m => m.id === id)?.label.replace(/ \(.*$/, '') ?? id;
 
-/** What the modal is doing: approve (with the AI limits), change the AI limits, or reject / suspend (with a reason). */
-type Action = { kind: 'approve' | 'ai-limits' | 'reject' | 'suspend'; row: WaRequest } | null;
+/** What the modal is doing: approve (with the AI limits), change the AI limits, give an AI package, or reject / suspend (with a reason). */
+type Action = { kind: 'approve' | 'ai-limits' | 'ai-package' | 'reject' | 'suspend'; row: WaRequest } | null;
 
 const PILL: Record<Status, { bg: string; fg: string; label: string }> = {
   pending: { bg: '#FFF8E1', fg: '#B45309', label: 'waiting for review' },
@@ -74,6 +86,8 @@ export default function WhatsAppApprovalsPage() {
   const [maxReplies, setMaxReplies] = useState('20');
   const [model, setModel] = useState(MODELS[0].id);
   const [note, setNote] = useState('');
+  const [pkgSlug, setPkgSlug] = useState(PACKAGES[1].slug);
+  const [months, setMonths] = useState('1');
   const [busy, setBusy] = useState(false);
 
   const load = useCallback(async () => {
@@ -96,6 +110,8 @@ export default function WhatsAppApprovalsPage() {
     setMaxReplies(String(row.max_replies_per_hour));
     setModel(row.model);
     setNote('');
+    setPkgSlug(row.ai_package && row.ai_package.source !== 'trial' && PACKAGES.some(p => p.slug === row.ai_package!.slug) ? row.ai_package.slug : PACKAGES[1].slug);
+    setMonths('1');
   };
 
   async function submit() {
@@ -108,10 +124,12 @@ export default function WhatsAppApprovalsPage() {
       if (kind === 'approve' || kind === 'ai-limits') {
         await api.post(path, { monthly_budget_usd: Number(budget) || 0, effort, model, max_replies_per_hour: Math.max(1, Math.trunc(Number(maxReplies) || 1)) });
       }
+      else if (kind === 'ai-package') await api.post(path, { slug: pkgSlug, months: Math.min(12, Math.max(1, Math.trunc(Number(months) || 1))) });
       else await api.post(path, { note: note.trim() });
       toast.success({
         approve: `${row.label || row.business_name} is live on WhatsApp`,
         'ai-limits': 'AI settings saved',
+        'ai-package': 'AI package given',
         reject: 'Request rejected. The owner sees your reason.',
         suspend: `${row.label || row.business_name} is suspended`,
       }[kind]);
@@ -127,6 +145,7 @@ export default function WhatsAppApprovalsPage() {
   const modalTitle = action && {
     approve: action.row.status === 'suspended' ? 'Resume WhatsApp' : 'Approve WhatsApp number',
     'ai-limits': 'AI settings',
+    'ai-package': 'Give an AI package',
     reject: 'Reject request',
     suspend: 'Suspend WhatsApp',
   }[action.kind];
@@ -189,6 +208,9 @@ export default function WhatsAppApprovalsPage() {
                         <p>AI cost this month: <span className="font-semibold">${r.month_cost_usd.toFixed(2)}</span> of ${r.monthly_budget_usd.toFixed(2)}</p>
                         <p>Model: <span className="font-semibold">{modelName(r.model)}</span> · {EFFORT_LABEL[r.effort]}</p>
                         <p>Most AI replies per chat in an hour: <span className="font-semibold">{r.max_replies_per_hour}</span></p>
+                        <p className="sm:col-span-2">AI package: {r.ai_package
+                          ? <><span className="font-semibold">{r.ai_package.name}</span> ({SOURCE_LABEL[r.ai_package.source] ?? r.ai_package.source}), {r.ai_package.used} of {r.ai_package.limit} replies used, until {when(r.ai_package.ends_at)}</>
+                          : <span className="font-semibold text-red-600">none: the AI does not reply</span>}</p>
                       </>
                     )}
                     {r.note && <p className="sm:col-span-2" style={{ color: r.status === 'rejected' ? '#C92A2A' : '#475569' }}>Reason given: {r.note}</p>}
@@ -219,6 +241,10 @@ export default function WhatsAppApprovalsPage() {
                         className="flex items-center justify-center gap-1.5 px-3 py-2 rounded-xl text-xs font-bold border border-ink-200 text-ink-600 hover:bg-ink-50">
                         <SlidersHorizontal size={14} /> AI settings
                       </button>
+                      <button disabled={busy} onClick={() => open('ai-package', r)}
+                        className="flex items-center justify-center gap-1.5 px-3 py-2 rounded-xl text-xs font-bold border border-ink-200 text-ink-600 hover:bg-ink-50">
+                        <Gift size={14} /> AI package
+                      </button>
                       <button disabled={busy} onClick={() => open('suspend', r)}
                         className="flex items-center justify-center gap-1.5 px-3 py-2 rounded-xl text-xs font-bold border border-ink-200 text-ink-600 hover:bg-red-50 hover:text-red-600">
                         <PauseCircle size={14} /> Suspend
@@ -239,6 +265,7 @@ export default function WhatsAppApprovalsPage() {
               <p className="text-sm text-ink-500">
                 KadeHub checks <strong>{action.row.display_phone || action.row.phone_number_id}</strong> with Meta again and subscribes the business&apos;s app to it.
                 Customer messages start arriving straight away. The owner switches the AI on when they are ready.
+                A new number gets its free trial (or a paid setup month waiting for this business) when you approve it.
               </p>
             )}
             <div>
@@ -267,6 +294,26 @@ export default function WhatsAppApprovalsPage() {
             <p className="text-xs text-ink-400">The business owner can&apos;t change these.</p>
           </div>
         )}
+        {action && action.kind === 'ai-package' && (
+          <div className="space-y-3">
+            <p className="text-sm text-ink-500">
+              For a payment taken outside the checkout (cash, a bank transfer without a slip) or a goodwill month. Owners normally buy packages themselves in WhatsApp settings.
+              The same rules apply: the same or a smaller package starts when the running one ends, a bigger one starts now.
+            </p>
+            <div>
+              <label className="block text-sm font-medium text-ink-700 mb-1" htmlFor="wa-pkg">Package</label>
+              <select id="wa-pkg" value={pkgSlug} onChange={e => setPkgSlug(e.target.value)} className={inputCls}>
+                {PACKAGES.filter(p => p.plan || (action.row.ai_package && action.row.ai_package.source !== 'trial')).map(p => <option key={p.slug} value={p.slug}>{p.label}</option>)}
+              </select>
+            </div>
+            {PACKAGES.find(p => p.slug === pkgSlug)?.plan && (
+              <div>
+                <label className="block text-sm font-medium text-ink-700 mb-1" htmlFor="wa-months">Months</label>
+                <input id="wa-months" type="number" min={1} max={12} step="1" value={months} onChange={e => setMonths(e.target.value)} className={inputCls} />
+              </div>
+            )}
+          </div>
+        )}
         {action && (action.kind === 'reject' || action.kind === 'suspend') && (
           <div className="space-y-3">
             <p className="text-sm text-ink-500">
@@ -283,7 +330,7 @@ export default function WhatsAppApprovalsPage() {
           <button onClick={submit} disabled={busy || (!!action && (action.kind === 'reject' || action.kind === 'suspend') && !note.trim())}
             className="px-4 py-2 rounded-xl text-sm font-bold text-white disabled:opacity-50"
             style={{ background: action && (action.kind === 'reject' || action.kind === 'suspend') ? '#C92A2A' : '#00796B' }}>
-            {busy ? 'Working…' : action ? { approve: action.row.status === 'suspended' ? 'Resume' : 'Approve', 'ai-limits': 'Save', reject: 'Reject', suspend: 'Suspend' }[action.kind] : ''}
+            {busy ? 'Working…' : action ? { approve: action.row.status === 'suspended' ? 'Resume' : 'Approve', 'ai-limits': 'Save', 'ai-package': 'Give package', reject: 'Reject', suspend: 'Suspend' }[action.kind] : ''}
           </button>
         </div>
       </Modal>

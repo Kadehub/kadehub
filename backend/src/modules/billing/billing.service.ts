@@ -1,6 +1,6 @@
 import { Injectable, Logger, NotFoundException, InternalServerErrorException, BadRequestException } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
-import { Repository } from 'typeorm';
+import { DataSource, Repository } from 'typeorm';
 import { Package } from '../../database/entities/package.entity';
 import { PackageModule } from '../../database/entities/package-module.entity';
 import { CompanyProfile } from '../../database/entities/company-profile.entity';
@@ -11,6 +11,9 @@ import { User } from '../../database/entities/user.entity';
 import { CodOrderTopup } from '../../database/entities/cod-order-topup.entity';
 import { COD_TOPUP, COD_TOPUP_PLAN_SLUG } from '../cod/cod-plans';
 import { colomboMonthKey } from '../cod/cod-analytics';
+import { EaDb } from '../email-agent/ea-db';
+import { WaPlans } from '../whatsapp-agent/wa-plans';
+import { waPackageKind } from '../whatsapp-agent/wa-packages';
 import { UpdateCompanyDto, InitiateOnepayDto, BankTransferDto, UpdateBankDetailsDto } from './billing.dto';
 import { InvoiceService } from './invoice.service';
 import { EmailService } from '../../common/email.service';
@@ -65,7 +68,22 @@ export class BillingService {
     @InjectRepository(CodOrderTopup) private topupRepo: Repository<CodOrderTopup>,
     private invoiceService: InvoiceService,
     private emailService: EmailService,
-  ) {}
+    dataSource: DataSource,
+  ) {
+    this.waPlans = new WaPlans(new EaDb(dataSource));
+  }
+
+  /** WhatsApp AI packages per number: checked before payment, applied once paid. */
+  private readonly waPlans: WaPlans;
+
+  /**
+   * Pending slips are one per product, so a COD slip waiting for review doesn't block paying for POS. WhatsApp AI
+   * packages are their own group: buying AI replies must not wait for a COD plan slip, or the other way round.
+   */
+  private slipGroup(pkg: Package | null | undefined) {
+    const product = pkg?.product ?? DEFAULT_PRODUCT;
+    return waPackageKind(pkg?.slug) ? `${product}:whatsapp-ai` : product;
+  }
 
   private async getShopContact(tenantId: number) {
     const tenant = await this.tenantRepo.findOne({ where: { id: tenantId } });
@@ -228,17 +246,17 @@ export class BillingService {
 
   async submitBankTransfer(tenantId: number, dto: BankTransferDto, slipUrl: string) {
     // One pending slip per product: a COD slip awaiting review must not block paying for POS
-    const targetProduct = dto.type === 'subscription' && dto.package_id
-      ? (await this.packageRepo.findOne({ where: { id: dto.package_id } }))?.product ?? DEFAULT_PRODUCT
+    const targetGroup = dto.type === 'subscription' && dto.package_id
+      ? this.slipGroup(await this.packageRepo.findOne({ where: { id: dto.package_id } }))
       : DEFAULT_PRODUCT;
     const pendingTxs = await this.txRepo.find({
       where: { tenant_id: tenantId, gateway: 'bank_transfer', status: 'pending' },
     });
     for (const p of pendingTxs) {
-      const pendingProduct = p.metadata?.type === 'registration_fee'
+      const pendingGroup = p.metadata?.type === 'registration_fee'
         ? DEFAULT_PRODUCT
-        : (await this.packageRepo.findOne({ where: { id: p.package_id } }))?.product ?? DEFAULT_PRODUCT;
-      if (pendingProduct === targetProduct) {
+        : this.slipGroup(await this.packageRepo.findOne({ where: { id: p.package_id } }));
+      if (pendingGroup === targetGroup) {
         throw new BadRequestException('You already have a bank slip pending review. Please wait for admin approval.');
       }
     }
@@ -252,10 +270,16 @@ export class BillingService {
       if (!dto.package_id) throw new BadRequestException('package_id is required for subscription payments.');
       pkg = await this.packageRepo.findOne({ where: { id: dto.package_id }, relations: ['modules'] });
       if (!pkg) throw new NotFoundException('Package not found');
-      await this.assertCanBuy(tenantId, pkg);
+      await this.assertCanBuy(tenantId, pkg, dto.wa_account_id);
       packageId = pkg.id;
-      amount = billingCycle === 'yearly' ? Number(pkg.price_yearly) : Number(pkg.price_monthly);
-      if (dto.registration_fee && dto.registration_fee > 0) amount += Number(dto.registration_fee);
+      if (waPackageKind(pkg.slug)) {
+        // WhatsApp AI packages are always bought a month at a time, with no registration fee
+        billingCycle = 'monthly';
+        amount = Number(pkg.price_monthly);
+      } else {
+        amount = billingCycle === 'yearly' ? Number(pkg.price_yearly) : Number(pkg.price_monthly);
+        if (dto.registration_fee && dto.registration_fee > 0) amount += Number(dto.registration_fee);
+      }
     }
 
     const ref = `BT-${tenantId}-${Date.now()}`;
@@ -274,7 +298,8 @@ export class BillingService {
         slip_reference: dto.slip_reference || ref,
         notes: dto.notes || '',
         slip_url: slipUrl,
-        registration_fee: dto.registration_fee ?? 0,
+        registration_fee: pkg && waPackageKind(pkg.slug) ? 0 : dto.registration_fee ?? 0,
+        ...(dto.wa_account_id ? { wa_account_id: dto.wa_account_id } : {}),
       },
     });
     await this.txRepo.save(tx);
@@ -543,7 +568,10 @@ export class BillingService {
       relations: ['modules'],
     });
     if (!pkg) throw new NotFoundException('Package not found');
-    await this.assertCanBuy(tenantId, pkg);
+    await this.assertCanBuy(tenantId, pkg, dto.wa_account_id);
+    // WhatsApp AI packages are always bought a month at a time, with no registration fee
+    const wa = !!waPackageKind(pkg.slug);
+    const billingCycle: 'monthly' | 'yearly' = wa ? 'monthly' : dto.billing_cycle;
 
     const appId   = process.env.ONEPAY_APP_ID;
     const appToken = process.env.ONEPAY_APP_TOKEN;
@@ -552,10 +580,10 @@ export class BillingService {
       throw new BadRequestException('OnePay credentials not configured. Set ONEPAY_APP_ID, ONEPAY_APP_TOKEN, ONEPAY_HASH_SALT in .env');
     }
 
-    const amount = dto.billing_cycle === 'yearly'
+    const amount = billingCycle === 'yearly'
       ? Number(pkg.price_yearly)
       : Number(pkg.price_monthly);
-    const totalAmount = amount + (dto.registration_fee ?? 0);
+    const totalAmount = amount + (wa ? 0 : dto.registration_fee ?? 0);
 
     // Create a pending transaction first so we have a reference
     const ref = `KH-${tenantId}-${Date.now()}`;
@@ -564,14 +592,15 @@ export class BillingService {
       package_id: pkg.id,
       amount: totalAmount,
       currency: 'LKR',
-      billing_cycle: dto.billing_cycle,
+      billing_cycle: billingCycle,
       gateway: 'onepay',
       gateway_ref: ref,
       status: 'pending',
       metadata: {
         package_id: dto.package_id,
-        billing_cycle: dto.billing_cycle,
-        registration_fee: dto.registration_fee ?? 0,
+        billing_cycle: billingCycle,
+        registration_fee: wa ? 0 : dto.registration_fee ?? 0,
+        ...(dto.wa_account_id ? { wa_account_id: dto.wa_account_id } : {}),
       },
     });
     await this.txRepo.save(tx);
@@ -710,9 +739,13 @@ export class BillingService {
     return { status: tx.status, transaction: tx };
   }
 
-  /** COD packages that aren't for sale: retired plans, and top-ups outside a current paid top plan. */
-  private async assertCanBuy(tenantId: number, pkg: Package) {
+  /**
+   * COD packages that aren't for sale: retired plans, top-ups outside a current paid top plan, and WhatsApp AI packages
+   * for a number that isn't the tenant's (or can't take one yet).
+   */
+  private async assertCanBuy(tenantId: number, pkg: Package, waAccountId?: number) {
     if (pkg.product === 'cod' && !pkg.is_active) throw new BadRequestException('This plan is no longer available. Please choose another plan.');
+    if (waPackageKind(pkg.slug)) return this.waPlans.assertPurchasable(tenantId, pkg.slug, waAccountId);
     if (pkg.slug !== COD_TOPUP.slug) return;
     const subs = await this.subRepo.find({ where: { tenant_id: tenantId, product: 'cod', status: 'active', payment_status: 'paid' } });
     const now = Date.now();
@@ -730,6 +763,13 @@ export class BillingService {
       relations: ['modules'],
     });
     if (!pkg) return;
+
+    // A WhatsApp AI package or top-up belongs to one WhatsApp number and leaves the COD plan as it is
+    if (waPackageKind(pkg.slug)) {
+      const accountId = Number(tx.metadata?.wa_account_id) || null;
+      await this.waPlans.activate(tx.tenant_id, pkg.slug, accountId, tx.gateway_ref);
+      return;
+    }
 
     // A COD top-up adds orders to the current month and leaves the plan as it is
     if (pkg.slug === COD_TOPUP.slug) {

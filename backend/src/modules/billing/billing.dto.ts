@@ -22,6 +22,9 @@ export class InitiateOnepayDto {
   billing_cycle: 'monthly' | 'yearly';
 
   @IsOptional() @IsNumber() registration_fee?: number;
+
+  /** For a WhatsApp AI package or top-up: the WhatsApp number it is for. */
+  @IsOptional() @Type(() => Number) @IsInt() @Min(1) wa_account_id?: number;
 }
 
 export class BankTransferDto {
@@ -50,6 +53,9 @@ export class BankTransferDto {
   @Type(() => Number)
   @IsNumber()
   registration_fee?: number;
+
+  /** For a WhatsApp AI package or top-up: the WhatsApp number it is for. */
+  @IsOptional() @Type(() => Number) @IsInt() @Min(1) wa_account_id?: number;
 }
 
 export class UpdateBankDetailsDto {

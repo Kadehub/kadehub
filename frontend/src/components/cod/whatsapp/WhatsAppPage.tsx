@@ -9,7 +9,7 @@ import { useT } from '../../../lib/cod/i18n/client';
 import { useCodCan } from '../../../lib/cod/capabilities';
 import { formatDate } from '../../../lib/cod/format';
 import type { WaOverview } from './types';
-import { numberName } from './types';
+import { aiPackagePaused, numberName } from './types';
 import Inbox from './Inbox';
 import OrderRequests from './OrderRequests';
 import WaSettings from './WaSettings';
@@ -29,13 +29,15 @@ export default function WhatsAppPage() {
   /** The number open in Settings (null: the first). */
   const [settingsNumber, setSettingsNumber] = useState<number | null>(null);
 
-  // ?tab=orders / ?chat=12 deep links (read once; no useSearchParams so the page needs no Suspense boundary)
+  // ?tab=orders / ?chat=12 / ?tab=settings&account=3 deep links (read once; no useSearchParams so the page needs no Suspense boundary)
   useEffect(() => {
     const q = new URLSearchParams(window.location.search);
     const wanted = q.get('tab');
     if (wanted === 'orders' || (wanted === 'settings' && canSettings)) setTab(wanted);
     const chat = Number(q.get('chat'));
     if (chat > 0) setOpenChatId(chat);
+    const account = Number(q.get('account'));
+    if (account > 0) setSettingsNumber(account);
   }, [canSettings]);
 
   const loadOverview = useCallback(async () => {
@@ -98,12 +100,12 @@ export default function WhatsAppPage() {
         actions={multi ? (
           <div className="flex flex-wrap items-center gap-2">
             {numbers.map((n, i) => (
-              <Badge key={n.id} tone={!n.connected ? (n.approval.status === 'pending' ? 'amber' : 'gray') : n.ai_enabled ? 'green' : 'gray'}>
+              <Badge key={n.id} tone={!n.connected ? (n.approval.status === 'pending' ? 'amber' : 'gray') : aiPackagePaused(n) ? 'red' : n.ai_enabled ? 'green' : 'gray'}>
                 {n.connected ? <Bot className="h-3 w-3" /> : <Clock className="h-3 w-3" />}
                 {label(i)}
                 {' · '}
                 {n.connected
-                  ? (n.ai_enabled ? t('wa.status.aiOn') : t('wa.status.aiOff'))
+                  ? (aiPackagePaused(n) ? t(`wa.pkg.badge.${aiPackagePaused(n)}`) : n.ai_enabled ? t('wa.status.aiOn') : t('wa.status.aiOff'))
                   : n.approval.status === 'none' ? t('wa.set.notConnected')
                   : t(`wa.approval.badge.${n.approval.status === 'approved' ? 'pending' : n.approval.status}`)}
               </Badge>
@@ -120,6 +122,9 @@ export default function WhatsAppPage() {
               <Bot className="h-3 w-3" />
               {overview.ai_enabled ? t('wa.status.aiOn') : t('wa.status.aiOff')}
             </Badge>
+            {aiPackagePaused(numbers.find(n => n.connected)) && (
+              <Badge tone="red">{t(`wa.pkg.badge.${aiPackagePaused(numbers.find(n => n.connected))}`)}</Badge>
+            )}
             {overview.ai_enabled && (
               <Badge tone={overview.reply_mode === 'approve' ? 'amber' : 'brand'}>
                 <ShieldCheck className="h-3 w-3" />

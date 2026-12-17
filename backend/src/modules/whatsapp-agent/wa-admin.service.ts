@@ -7,7 +7,8 @@ import { WaJobs } from './wa-jobs';
 import { WaEngine } from './wa-engine.service';
 import { colomboMonth, within24h } from './wa-pure';
 import { MAX_MONTHLY_BUDGET_USD } from './wa-limits';
-import { WaNotifier } from './wa-approval.service';
+import { WaNotifier } from './wa-notifier';
+import { WaPeriod, WaPlans } from './wa-plans';
 import { WaAssistantType } from '../../database/migrations-whatsapp-agent';
 
 export { MAX_MONTHLY_BUDGET_USD };
@@ -37,7 +38,10 @@ export function webhookUrl() {
 
 @Injectable()
 export class WaAdminService {
-  constructor(private db: EaDb, private store: WaStore, private jobs: WaJobs, private engine: WaEngine, @Optional() private notifier?: WaNotifier) {}
+  constructor(
+    private db: EaDb, private store: WaStore, private jobs: WaJobs, private engine: WaEngine, private plans: WaPlans,
+    @Optional() private notifier?: WaNotifier,
+  ) {}
 
   /** One of the tenant's numbers; with no id, the first one (created on first use). */
   private async resolve(tenantId: number, accountId?: number): Promise<WaAccount> {
@@ -67,10 +71,11 @@ export class WaAdminService {
     return { status: a.approval_status, note: a.approval_note, submitted_at: a.submitted_at, reviewed_at: a.reviewed_at };
   }
 
-  private numberView(a: WaAccount) {
+  private numberView(a: WaAccount, period: WaPeriod | null) {
     return {
       id: a.id, label: a.label, assistant_type: a.assistant_type, display_phone: a.display_phone, verified_name: a.verified_name,
       connected: isLive(a), approval: this.approvalView(a), ai_enabled: a.ai_enabled, reply_mode: a.reply_mode, last_error: a.last_error,
+      ai_package: period && { name: period.name, source: period.source, used: period.used, limit: period.limit, ends_at: period.ends_at },
     };
   }
 
@@ -96,7 +101,7 @@ export class WaAdminService {
       display_phone: a.display_phone, verified_name: a.verified_name, last_error: a.last_error,
       ai_enabled: a.ai_enabled, reply_mode: a.reply_mode,
       ai_available: this.engine.aiConfigured(),
-      numbers: numbers.map(n => this.numberView(n)),
+      numbers: await Promise.all(numbers.map(async n => this.numberView(n, await this.plans.current(n.id)))),
       max_numbers: MAX_NUMBERS_PER_TENANT,
       counts: {
         attention: Number(counts.attention), pending_replies: Number(counts.pending_replies),
@@ -131,6 +136,8 @@ export class WaAdminService {
       // Budget, answer quality and reply limits are KadeHub's (super admin); the owner only sees the budget
       usage: { month: colomboMonth(), cost_usd: Number(spend.toFixed(2)), budget_usd: a.monthly_budget_usd, ai_replies_sent: Number(replies?.n ?? 0) },
       ai_available: this.engine.aiConfigured(),
+      // The number's AI package (replies a month), and what can be bought for it
+      ai_package: { ...(await this.plans.view(tenantId, a.id)), offers: await this.plans.catalogue() },
     };
   }
 

@@ -11,6 +11,7 @@ import { apiError } from '../../../lib/cod/session';
 import { formatDate } from '../../../lib/cod/format';
 import type { WaAssistantType, WaNumber, WaSettingsView } from './types';
 import { numberName } from './types';
+import AiPackageCard from './AiPackageCard';
 
 type Ai = WaSettingsView['ai'];
 const LANGS = ['si', 'en', 'ta'] as const;
@@ -201,6 +202,10 @@ export default function WaSettings({ accountId, numbers, maxNumbers, onSelect, o
           )}
         </div>
       </Card>
+
+      {view.ai_package && (
+        <AiPackageCard accountId={view.number.id} state={view.ai_package} live={c.connected} onPaid={() => { load(); onChanged(); }} />
+      )}
 
       <Card title={t('wa.set.connection')}
         action={c.connected

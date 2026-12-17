@@ -11,7 +11,9 @@ import { WaAdminService } from './wa-admin.service';
 import { WaOrdersService } from './wa-orders.service';
 import { WaWorker } from './wa-worker.service';
 import { WaDashboardController, WaSuperAdminController, WaSuperAdminGuard, WaWebhookController } from './wa.controller';
-import { WaApprovalService, WaNotifier } from './wa-approval.service';
+import { WaApprovalService } from './wa-approval.service';
+import { WaNotifier } from './wa-notifier';
+import { WaPlans } from './wa-plans';
 import { EmailService } from '../../common/email.service';
 
 /**
@@ -27,7 +29,7 @@ import { EmailService } from '../../common/email.service';
     { provide: EaDb, useFactory: (ds: DataSource) => new EaDb(ds), inject: [DataSource] },
     { provide: WA_AI_GATEWAY, useClass: AnthropicGateway },
     WaStore, WaJobs, WaEngine, WaAdminService, WaOrdersService, WaWorker, CodCapabilityGuard,
-    EmailService, WaNotifier, WaApprovalService, WaSuperAdminGuard,
+    EmailService, WaNotifier, WaPlans, WaApprovalService, WaSuperAdminGuard,
   ],
 })
 export class WhatsappAgentModule {}

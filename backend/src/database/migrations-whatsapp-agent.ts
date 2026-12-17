@@ -1,5 +1,6 @@
 import { DataSource } from 'typeorm';
 import type { Migration } from './migrations';
+import { WA_TRIAL } from '../modules/whatsapp-agent/wa-packages';
 
 /**
  * Schema for the COD WhatsApp AI assistant (tables prefixed wa_). Works on Postgres (production) and MySQL/MariaDB (local).
@@ -10,10 +11,12 @@ import type { Migration } from './migrations';
  *  wa_message      every message in and out; inbound Meta ids are unique, so a re-delivered webhook is stored once
  *  wa_order_draft  an order the AI collected, waiting for a staff member to approve it into a real cod_order
  *  wa_job          durable queue (respond / send), claimed by compare-and-swap like ea_job
- *  wa_ai_usage     tokens and cost of every Claude call, for the per-tenant monthly budget
+ *  wa_ai_usage     tokens and cost of every Claude call, for the per-number monthly budget (a safety cap)
+ *  wa_ai_plan      a number's AI package for a month (504): replies included, added by top-ups and used
+ *  wa_ai_topup     each top-up payment, so one payment adds its replies once
  */
 
-const TABLES = ['wa_ai_usage', 'wa_job', 'wa_order_draft', 'wa_message', 'wa_chat', 'wa_account'];
+const TABLES = ['wa_ai_topup', 'wa_ai_plan', 'wa_ai_usage', 'wa_job', 'wa_order_draft', 'wa_message', 'wa_chat', 'wa_account'];
 
 /** Haiku: fast and cheap enough for a per-business monthly price. A super admin can pick another model per business. */
 export const WA_DEFAULT_MODEL = 'claude-haiku-5-5';
@@ -291,6 +294,68 @@ export const WHATSAPP_AGENT_MIGRATIONS: Migration[] = [
       await ds.query('ALTER TABLE wa_account DROP COLUMN label');
     },
   },
+  {
+    /**
+     * WhatsApp AI packages, sold per number by AI replies a month (see wa-packages.ts):
+     *   wa_ai_plan   one row per number per package period. account_id NULL is a paid setup month waiting for a number
+     *                to be approved. payment_ref is unique, so a payment applies once (several rows per payment add #n)
+     *   wa_ai_topup  extra replies bought for the period running then
+     * Numbers already live get the free trial, so their assistant keeps answering while the owner picks a package.
+     */
+    id: '504_whatsapp_ai_packages',
+    up: async (ds, dialect) => {
+      const pg = dialect === 'postgres';
+      if (!(await hasTable(ds, pg, 'wa_ai_plan'))) {
+        await createTable(ds, pg, 'wa_ai_plan', {
+          id: C.id,
+          tenant_id: same('INT NOT NULL'),
+          account_id: same('INT NULL'),
+          plan_slug: same('VARCHAR(40) NOT NULL'),
+          // trial | purchase | setup | admin | topup
+          source: same('VARCHAR(12) NOT NULL'),
+          replies: same('INT NOT NULL DEFAULT 0'),
+          extra_replies: same('INT NOT NULL DEFAULT 0'),
+          replies_used: same('INT NOT NULL DEFAULT 0'),
+          // 1 = the owner was told replies are running low, 2 = told they ran out
+          alert_level: same('INT NOT NULL DEFAULT 0'),
+          starts_at: C.ts,
+          ends_at: C.ts,
+          payment_ref: same('VARCHAR(100) NULL UNIQUE'),
+          granted_by: same('INT NULL'),
+          created_at: C.tsNow,
+        });
+      }
+      await indexOnce(ds, pg, 'wa_ai_plan_account_idx', 'wa_ai_plan', 'account_id, starts_at');
+      await indexOnce(ds, pg, 'wa_ai_plan_tenant_idx', 'wa_ai_plan', 'tenant_id');
+      if (!(await hasTable(ds, pg, 'wa_ai_topup'))) {
+        await createTable(ds, pg, 'wa_ai_topup', {
+          id: C.id,
+          tenant_id: same('INT NOT NULL'),
+          account_id: same('INT NOT NULL'),
+          period_id: same('INT NOT NULL DEFAULT 0'),
+          replies: same('INT NOT NULL'),
+          payment_ref: same('VARCHAR(100) NOT NULL UNIQUE'),
+          granted_by: same('INT NULL'),
+          created_at: C.tsNow,
+        });
+      }
+      if (WA_TRIAL.days && WA_TRIAL.replies) {
+        const now = new Date();
+        const ends = new Date(now.getTime() + WA_TRIAL.days * 86_400_000);
+        const p = (i: number) => (pg ? `$${i}` : '?');
+        await ds.query(
+          `INSERT INTO wa_ai_plan (tenant_id, account_id, plan_slug, source, replies, starts_at, ends_at, payment_ref)
+           SELECT a.tenant_id, a.id, 'trial', 'trial', ${p(1)}, ${p(2)}, ${p(3)}, ${pg ? "'trial-' || a.id" : "CONCAT('trial-', a.id)"}
+             FROM wa_account a
+            WHERE a.approval_status = 'approved' AND NOT EXISTS (SELECT 1 FROM wa_ai_plan x WHERE x.account_id = a.id)`,
+          [WA_TRIAL.replies, now, ends],
+        );
+      }
+    },
+    down: async ds => {
+      for (const t of ['wa_ai_topup', 'wa_ai_plan']) await ds.query(`DROP TABLE IF EXISTS ${t}`);
+    },
+  },
 ];
 
 // ── schema checks for re-runnable migrations (names are constants from this file, never user input) ──
@@ -301,6 +366,11 @@ async function hasColumn(ds: DataSource, pg: boolean, table: string, column: str
   const rows = await ds.query(
     `SELECT 1 AS x FROM information_schema.columns WHERE table_schema = ${schema(pg)} AND table_name = '${table}' AND column_name = '${column}'`,
   );
+  return rows.length > 0;
+}
+
+async function hasTable(ds: DataSource, pg: boolean, table: string) {
+  const rows = await ds.query(`SELECT 1 AS x FROM information_schema.tables WHERE table_schema = ${schema(pg)} AND table_name = '${table}'`);
   return rows.length > 0;
 }
 

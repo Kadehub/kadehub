@@ -19,6 +19,28 @@ One KadeHub account can have several WhatsApp numbers (up to `WA_MAX_NUMBERS`, d
 
 Chats belong to a number: the same customer writing to two numbers has two chats. The inbox shows every number's chats with a number filter. A number that was never approved and has no chats can be removed; others are disconnected instead. Migration `503_whatsapp_multi_number` moved every existing chat and AI usage row onto the business's existing number.
 
+## AI packages (what a business pays KadeHub)
+
+KadeHub sells the assistant **per WhatsApp number per month, by AI replies**. One AI reply is one answer the assistant writes (photos included). Customer messages and staff replies are free. Meta bills WhatsApp's own message charges to the business's card through the business's own Meta app; KadeHub pays only for Claude.
+
+| Package | AI replies a month | LKR a month |
+|---|---|---|
+| AI Starter | 500 | 2,500 |
+| AI Lite | 1,500 | 5,000 |
+| AI Standard | 4,000 | 10,000 |
+| AI Business | 10,000 | 20,000 |
+| Top-up | +1,000 on the running month | 2,500 |
+| Done-for-you setup | includes the first month of AI Lite for up to 2 numbers | 35,000 once |
+
+A business pays its COD plan (by orders) plus one AI package per number. Definitions are in `wa-packages.ts`; the packages live in the shared `package` table (product `cod`, seeded by `104_cod_whatsapp_ai_packages`), so prices can be changed in **Super admin → Packages** and they are sold through the existing bank-slip and OnePay checkout. Reply counts come from the code.
+
+- **Buying.** The owner buys in **WhatsApp → Settings → AI package for this number**. The checkout carries the number (`wa_account_id`), and `BillingService.activateSubscription` hands WhatsApp packages to `WaPlans.activate` instead of changing the COD plan. A bank slip waits for super admin approval as usual. A slip for an AI package does not block a COD plan slip, or the other way round.
+- **Rules.** Packages can be bought for approved numbers only. The same or a smaller package bought while one runs starts when it ends (a renewal). A bigger one starts now, and renewals already paid for move back behind it. A top-up adds to the period running now and needs a paid package. Every payment applies once (unique `payment_ref`), so the OnePay webhook and the return page can't add it twice.
+- **Free trial.** When KadeHub approves a number it gets `WA_TRIAL_REPLIES` replies (300) for `WA_TRIAL_DAYS` days (14), once per number. Set either to 0 to turn the trial off. Numbers that were already live when packages arrived got the trial from migration 504.
+- **Setup.** Approved numbers start their setup month at once; the rest of the months wait (`account_id` NULL) and start the day KadeHub approves the business's next number, instead of its trial.
+- **Running out.** With no package running, or every reply used, the AI doesn't reply and the chat is flagged for a person (like the budget). The owner gets one email at 90% and one when the replies are used up. The USD budget stays as KadeHub's safety cap on Claude spend.
+- **Super admin.** Each live number's card shows its package and usage. **AI package** gives a package or a top-up paid outside the checkout, or a goodwill month (audited as `whatsapp.ai_package`).
+
 ## Approval by KadeHub
 
 KadeHub pays for the AI, so every number is reviewed before it goes live, the same way Sunrays reviews its resellers' numbers.
@@ -60,20 +82,22 @@ order request (wa_order_draft) -> staff approves -> CodService.createOrder -> co
 
 | Area | Code |
 |---|---|
-| Schema | `backend/src/database/migrations-whatsapp-agent.ts` (migrations `500_whatsapp_agent`, `501_whatsapp_approval`, `502_whatsapp_haiku_default`, `503_whatsapp_multi_number`) |
+| Schema | `backend/src/database/migrations-whatsapp-agent.ts` (migrations `500_whatsapp_agent`, `501_whatsapp_approval`, `502_whatsapp_haiku_default`, `503_whatsapp_multi_number`, `504_whatsapp_ai_packages`) |
 | Cloud API, webhook parsing, signature | `backend/src/modules/whatsapp-agent/wa-cloud-api.ts` |
 | Token encryption | `wa-secrets.ts` |
 | Cart, prices, delivery, language helpers (no I/O) | `wa-pure.ts` |
 | System prompt and rules | `wa-prompts.ts` |
 | Tools Claude can call | `wa-tools.ts` |
 | Tool loop | `wa-agent.ts` |
-| Ingest, reply, budget, send | `wa-engine.service.ts` |
+| Ingest, reply, package and budget checks, send | `wa-engine.service.ts` |
+| AI packages: definitions, periods, replies used, activation | `wa-packages.ts`, `wa-plans.ts` |
 | Order requests → COD orders | `wa-orders.service.ts` |
-| KadeHub approval queue, emails | `wa-approval.service.ts` |
+| KadeHub approval queue | `wa-approval.service.ts` |
+| Emails (approval, decision, replies running low) | `wa-notifier.ts` |
 | Inbox, settings, connect | `wa-admin.service.ts` |
 | Queue and worker | `wa-jobs.ts`, `wa-worker.service.ts` |
 | HTTP | `wa.controller.ts` |
-| Dashboard | `frontend/src/app/cod/whatsapp`, `frontend/src/components/cod/whatsapp` |
+| Dashboard | `frontend/src/app/cod/whatsapp`, `frontend/src/components/cod/whatsapp` (package card: `AiPackageCard.tsx`; shared checkout: `components/cod/Checkout.tsx`) |
 | Approval queue | `frontend/src/app/super-admin/whatsapp` (`/api/super-admin/whatsapp/*`, super admins only, re-checked in the database) |
 
 ### What Claude can and cannot do
@@ -103,8 +127,8 @@ Shop numbers: `search_products`, `get_product`, `send_product_photo`, `cart_add`
 |---|---|---|
 | `whatsapp` | Admin (owner), cashier | Inbox, replies, approving AI replies, viewing order requests |
 | `orders_create` | Admin, cashier (unchanged) | Approving or rejecting order requests |
-| `whatsapp_settings` | Admin only | Adding and removing numbers, each number's name and assistant type, sending it for approval, AI on/off, reply mode, languages, notes and instructions |
-| Super admin | KadeHub staff | Approving, rejecting and suspending numbers; AI model, budget, answer quality and reply limits |
+| `whatsapp_settings` | Admin only | Adding and removing numbers, buying AI packages, each number's name and assistant type, sending it for approval, AI on/off, reply mode, languages, notes and instructions |
+| Super admin | KadeHub staff | Approving, rejecting and suspending numbers; AI model, budget, answer quality and reply limits; giving AI packages |
 
 ## Server setup
 
@@ -117,13 +141,14 @@ Add to `backend/.env`:
 | `PUBLIC_API_URL` | yes | Public API base, e.g. `https://api.kadehub.com/api`. Used for the callback URL shown in Settings. |
 | `WA_MAX_MONTHLY_BUDGET_USD` | no (100) | Highest monthly AI budget any number can get, whatever a super admin sets. |
 | `WA_MAX_NUMBERS` | no (5) | Most WhatsApp numbers one business can add. |
+| `WA_TRIAL_REPLIES`, `WA_TRIAL_DAYS` | no (300, 14) | Free trial a number gets when approved. 0 turns it off. |
 | `SUPER_ADMIN_EMAIL`, `SMTP_*` | no | Approval request emails to KadeHub and decision emails to owners. |
 | `NEXT_PUBLIC_APP_URL` | no | Links in those emails. |
 | `WHATSAPP_GRAPH_VERSION` | no (`v24.0`) | Graph API version. |
 | `WA_WORKER` | no | `off` stops the in-process worker on this instance. Run exactly one worker if you scale out. |
 | `WHATSAPP_VERIFY_TOKEN`, `WHATSAPP_APP_SECRET` | no | Only for a single platform-wide Meta app. Per-business values are used first. |
 
-The API must be started with raw bodies kept (`rawBody: true` in `main.ts`, already set) so webhook signatures can be checked. Run migrations as usual; `500_whatsapp_agent` creates `wa_account`, `wa_chat`, `wa_message`, `wa_order_draft`, `wa_job` and `wa_ai_usage`, `501_whatsapp_approval` adds the approval columns and `503_whatsapp_multi_number` allows several numbers per business, on Postgres and MySQL/MariaDB. 503 checks each step first, so a run that stopped halfway can run again; its `down` only works while every business has one number.
+The API must be started with raw bodies kept (`rawBody: true` in `main.ts`, already set) so webhook signatures can be checked. Run migrations as usual; `500_whatsapp_agent` creates `wa_account`, `wa_chat`, `wa_message`, `wa_order_draft`, `wa_job` and `wa_ai_usage`, `501_whatsapp_approval` adds the approval columns and `503_whatsapp_multi_number` allows several numbers per business and `504_whatsapp_ai_packages` adds `wa_ai_plan` and `wa_ai_topup`, on Postgres and MySQL/MariaDB. 503 checks each step first, so a run that stopped halfway can run again; its `down` only works while every business has one number.
 
 ## Connecting a business (the owner does this in Settings)
 
@@ -153,4 +178,4 @@ The integration tests refuse a database whose name doesn't contain `test`. They 
 
 - Template messages, which are needed to message a customer more than 24 hours after their last message.
 - Voice notes are not transcribed. The AI asks the customer to type.
-- Gating by plan. Every COD plan currently has the feature.
+- Automatic renewal. Packages are paid a month at a time; the owner renews from Settings (the 90% email reminds them).

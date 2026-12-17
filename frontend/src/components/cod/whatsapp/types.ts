@@ -20,6 +20,52 @@ export interface WaNumber {
   ai_enabled: boolean;
   reply_mode: 'approve' | 'auto';
   last_error: string | null;
+  /** The AI package running now; null means the AI does not reply. */
+  ai_package: { name: string; source: WaPeriodSource; used: number; limit: number; ends_at: string } | null;
+}
+
+/** Where a package period came from: trial (free on approval), purchase, setup (the done-for-you setup month), admin, topup. */
+export type WaPeriodSource = 'trial' | 'purchase' | 'setup' | 'admin' | 'topup';
+
+/** One number's AI package for a stretch of time (normally a month). One AI reply = one answer the assistant writes. */
+export interface WaPeriod {
+  id: number;
+  plan_slug: string;
+  name: string;
+  source: WaPeriodSource;
+  replies: number;
+  extra: number;
+  used: number;
+  limit: number;
+  left: number;
+  starts_at: string;
+  ends_at: string;
+}
+
+/** A package the checkout sells; package_id is null when it isn't set up on the server yet. */
+interface WaOffer { slug: string; package_id: number | null; price_lkr: number }
+export interface WaPlanOffer extends WaOffer { key: 'starter' | 'lite' | 'standard' | 'business'; name: string; replies: number }
+
+export interface WaAiPackageState {
+  current: WaPeriod | null;
+  /** Paid for and starting later (renewals bought early). */
+  upcoming: WaPeriod[];
+  trial_used: boolean;
+  /** Setup months paid for that start when the next number goes live. */
+  setup_months_waiting: number;
+  offers: {
+    plans: WaPlanOffer[];
+    topup: WaOffer & { replies: number };
+    setup: WaOffer & { numbers: number; plan_slug: string };
+    trial: { days: number; replies: number };
+  };
+}
+
+/** Why a live number's AI isn't answering because of its package: none running, or every reply used. */
+export function aiPackagePaused(n: Pick<WaNumber, 'connected' | 'ai_enabled' | 'ai_package'> | undefined): 'none' | 'out' | null {
+  if (!n?.connected || !n.ai_enabled) return null;
+  if (!n.ai_package) return 'none';
+  return n.ai_package.used >= n.ai_package.limit ? 'out' : null;
 }
 
 /** What to call a number in lists: its label, then Meta's name, then the phone. */
@@ -139,6 +185,7 @@ export interface WaSettingsView {
   /** budget_usd is set by KadeHub (super admin), not the owner. */
   usage: { month: string; cost_usd: number; budget_usd: number; ai_replies_sent: number };
   ai_available: boolean;
+  ai_package: WaAiPackageState;
 }
 
 /** "+94 77 123 4567" from a wa_id. */

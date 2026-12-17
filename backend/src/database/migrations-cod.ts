@@ -2,6 +2,7 @@ import type { DataSource } from 'typeorm';
 import type { Migration } from './migrations';
 import { tableExists } from './migration-utils';
 import { COD_PLANS, COD_TOPUP } from '../modules/cod/cod-plans';
+import { WA_PACKAGE_SEEDS } from '../modules/whatsapp-agent/wa-packages';
 import { COD_ORDER_MIGRATIONS } from './migrations-cod-orders';
 import { COD_EXPENSE_MIGRATIONS } from './migrations-cod-expenses';
 import { COD_COURIER_MIGRATIONS } from './migrations-cod-couriers';
@@ -179,6 +180,19 @@ export const COD_MIGRATIONS: Migration[] = [
         CREATED,
       ], [], ['FOREIGN KEY (`tenant_id`) REFERENCES `tenant` (`id`) ON DELETE CASCADE']);
       await createIndex(ds, pg, 'cod_order_topup_month_idx', 'cod_order_topup', 'tenant_id, month');
+    },
+  },
+  {
+    // WhatsApp AI packages (per number, by AI replies a month), the reply top-up and the done-for-you setup: sold through
+    // the same checkout, hidden from the COD plan list. One price for monthly and yearly: they are always bought monthly.
+    id: '104_cod_whatsapp_ai_packages',
+    up: async (ds, dialect) => {
+      for (const pkg of WA_PACKAGE_SEEDS) {
+        await seedCodPackage(ds, dialect === 'postgres', {
+          slug: pkg.slug, name: pkg.name, description: pkg.description, price_monthly: pkg.price_lkr, price_yearly: pkg.price_lkr,
+          sort_order: pkg.sort_order, is_popular: false, is_active: true,
+        });
+      }
     },
   },
   // Orders + credit (ids 110-139), expenses (ids 140-169) and couriers (ids 170-179) live in their own files

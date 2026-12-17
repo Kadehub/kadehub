@@ -1,18 +1,20 @@
 import { BadRequestException, ConflictException, Injectable, Logger, NotFoundException, Optional } from '@nestjs/common';
 import { EaDb } from '../email-agent/ea-db';
-import { EmailService } from '../../common/email.service';
-import { productAppUrl } from '../../common/products';
+import { WaNotifier } from './wa-notifier';
 import { CloudApi } from './wa-cloud-api';
 import { decryptWaSecret } from './wa-secrets';
 import { WaApprovalStatus, WaStore, bool } from './wa-store';
+import { WaPlans } from './wa-plans';
+import { WA_AI_TOPUP, waPackageKind } from './wa-packages';
 import { colomboMonth } from './wa-pure';
 import { MAX_MONTHLY_BUDGET_USD } from './wa-limits';
 import { WA_DEFAULT_MODEL, WA_MODELS } from '../../database/migrations-whatsapp-agent';
 
+export { WaNotifier };
+
 type Admin = { sub: number; tenant_id: number };
 export type ApprovalFilter = 'pending' | 'approved' | 'rejected' | 'suspended' | 'all';
 
-const esc = (s: unknown) => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]!));
 const clampCap = (v: number) => Math.min(MAX_MONTHLY_BUDGET_USD, Math.max(0, Math.round((Number(v) || 0) * 100) / 100));
 
 /** A business's AI limits. Only KadeHub's super admin sets them, because KadeHub pays for Claude. */
@@ -49,74 +51,6 @@ function limitsSql(l: WaAiLimits) {
 }
 
 /**
- * Emails about WhatsApp approvals: the request to KadeHub's super admin, the decision to the business owner.
- * Best effort: a missing SMTP setup or a mail error never blocks the action (the request is in the admin queue).
- */
-@Injectable()
-export class WaNotifier {
-  private readonly logger = new Logger(WaNotifier.name);
-
-  constructor(private db: EaDb, @Optional() private email?: EmailService) {}
-
-  private async businessName(tenantId: number) {
-    const [r] = await this.db.rows(
-      `SELECT (SELECT name FROM cod_business WHERE tenant_id = ? ORDER BY id LIMIT 1) AS business,
-              (SELECT name FROM tenant WHERE id = ?) AS tenant`,
-      [tenantId, tenantId],
-    ).catch(() => [] as any[]);
-    return String(r?.business || r?.tenant || `Business #${tenantId}`);
-  }
-
-  /** The owner has sent their WhatsApp details: tell KadeHub's super admin. */
-  async submitted(tenantId: number, phone: string | null, verifiedName: string | null) {
-    const to = process.env.SUPER_ADMIN_EMAIL || process.env.SMTP_USER;
-    if (!this.email || !to) return;
-    try {
-      const name = await this.businessName(tenantId);
-      const link = `${(process.env.NEXT_PUBLIC_APP_URL || 'https://kadehub.com').replace(/\/$/, '')}/super-admin/whatsapp`;
-      await this.email.send(to, `WhatsApp approval request: ${name}`,
-        `<div style="font-family:sans-serif;max-width:520px">
-          <h2 style="color:#00796B">WhatsApp number waiting for approval</h2>
-          <p><strong>${esc(name)}</strong> connected ${esc(phone || 'a WhatsApp number')}${verifiedName ? ` (${esc(verifiedName)})` : ''} to the COD AI assistant.</p>
-          <p>The details were checked with Meta. Nothing is live until you approve it.</p>
-          <p style="margin-top:20px"><a href="${link}" style="background:#00796B;color:#fff;padding:10px 20px;border-radius:8px;text-decoration:none">Review request</a></p>
-        </div>`);
-    } catch (e: any) {
-      this.logger.warn(`Approval request email failed: ${e?.message ?? e}`);
-    }
-  }
-
-  /** KadeHub approved, rejected or suspended the number: tell the business's admins. */
-  async decided(tenantId: number, status: 'approved' | 'rejected' | 'suspended', note: string | null, phone: string | null = null) {
-    if (!this.email) return;
-    try {
-      const owners = await this.db.rows(
-        `SELECT email FROM ${this.db.userTable} WHERE tenant_id = ? AND role = 'ADMIN' AND email IS NOT NULL ORDER BY id LIMIT 5`, [tenantId],
-      );
-      if (!owners.length) return;
-      const name = await this.businessName(tenantId);
-      const link = `${productAppUrl('cod')}/whatsapp?tab=settings`;
-      const copy = {
-        approved: ['Your WhatsApp number is approved', 'KadeHub approved your WhatsApp number. Messages now reach your inbox. Switch the AI assistant on in WhatsApp → Settings when you are ready.'],
-        rejected: ['Your WhatsApp request needs changes', 'KadeHub could not approve your WhatsApp number yet. Fix the details below and send them again from WhatsApp → Settings.'],
-        suspended: ['Your WhatsApp assistant is paused', 'KadeHub paused WhatsApp for your business. Messages are not received or sent until it is turned back on. Contact KadeHub support for help.'],
-      }[status];
-      const html = `<div style="font-family:sans-serif;max-width:520px">
-          <h2 style="color:#00796B">${esc(copy[0])}</h2>
-          <p>Hi ${esc(name)},</p>
-          <p>${esc(copy[1])}</p>
-          ${phone ? `<p>Number: <strong>${esc(phone)}</strong></p>` : ''}
-          ${note ? `<p style="background:#f8fafc;border-left:3px solid #00796B;padding:8px 12px"><strong>Note from KadeHub:</strong> ${esc(note)}</p>` : ''}
-          <p style="margin-top:20px"><a href="${link}" style="background:#00796B;color:#fff;padding:10px 20px;border-radius:8px;text-decoration:none">Open WhatsApp settings</a></p>
-        </div>`;
-      for (const o of owners) await this.email.send(String(o.email), copy[0], html);
-    } catch (e: any) {
-      this.logger.warn(`Approval decision email failed: ${e?.message ?? e}`);
-    }
-  }
-}
-
-/**
  * Super admin side of WhatsApp approvals. Approving re-checks the saved details with Meta and subscribes the business's
  * app to its number, so messages start arriving only from that moment. Every decision is compare-and-swap on the status
  * (and the number), so two admins, or an owner changing details mid-review, can't produce a decision on stale data.
@@ -126,7 +60,7 @@ export class WaApprovalService {
   /** Replaced in tests: the Cloud API client for the business's own number. */
   api: (phoneNumberId: string, token: string) => CloudApi = (id, token) => new CloudApi(id, token);
 
-  constructor(private db: EaDb, private store: WaStore, @Optional() private notifier?: WaNotifier) {}
+  constructor(private db: EaDb, private store: WaStore, private plans: WaPlans, @Optional() private notifier?: WaNotifier) {}
 
   async pendingCount() {
     const [r] = await this.db.rows(`SELECT COUNT(*) AS n FROM wa_account WHERE approval_status = 'pending'`);
@@ -151,6 +85,7 @@ export class WaApprovalService {
         LIMIT 200`,
       [colomboMonth(), ...statuses],
     );
+    const periods = new Map((await Promise.all(rows.map(r => this.plans.current(Number(r.id))))).filter(Boolean).map(p => [p!.account_id, p!]));
     return rows.map(r => ({
       id: Number(r.id),
       tenant_id: Number(r.tenant_id),
@@ -171,6 +106,7 @@ export class WaApprovalService {
       max_replies_per_hour: Number(r.max_replies_per_hour ?? 20),
       model: String(r.model || WA_DEFAULT_MODEL),
       month_cost_usd: Number(Number(r.month_cost_usd ?? 0).toFixed(2)),
+      ai_package: (p => p && { slug: p.plan_slug, name: p.name, source: p.source, used: p.used, limit: p.limit, starts_at: p.starts_at, ends_at: p.ends_at })(periods.get(Number(r.id))),
     }));
   }
 
@@ -212,6 +148,8 @@ export class WaApprovalService {
     );
     if (!won) throw new ConflictException('This request changed while you were reviewing it. Reload and check it again.');
     await this.audit(admin, 'whatsapp.approve', a, { phone: info.display_phone ?? a.display_phone, ...l.applied, from: a.approval_status });
+    // A setup month waiting for this business starts now, or else the number's free trial (once per number)
+    await this.plans.onApproved(a);
     void this.notifier?.decided(a.tenant_id, 'approved', null, info.display_phone ?? a.display_phone);
     return { ok: true };
   }
@@ -257,6 +195,22 @@ export class WaApprovalService {
     await this.db.exec(`UPDATE wa_account SET ${l.sets.join(', ')}, updated_at = ? WHERE id = ?`, [...l.params, new Date(), a.id]);
     await this.audit(admin, 'whatsapp.ai_limits', a, l.applied);
     return { ok: true, ...l.applied };
+  }
+
+  /**
+   * Gives a number an AI package (or extra replies) without a payment through the checkout: a cash or bank payment
+   * taken another way, or a goodwill month. Applied like a purchase (renewal, upgrade, top-up rules).
+   */
+  async grantPackage(admin: Admin, accountId: number, slug: string, months = 1) {
+    const a = await this.store.accountById(accountId);
+    if (!a) throw new NotFoundException('WhatsApp number not found');
+    const kind = waPackageKind(slug);
+    if (kind !== 'plan' && kind !== 'topup') throw new BadRequestException('Choose an AI package or the extra replies.');
+    if (kind === 'topup' && !(await this.plans.current(a.id))) throw new BadRequestException('This number has no AI package running to add replies to.');
+    const m = Math.min(12, Math.max(1, Math.trunc(Number(months) || 1)));
+    await this.plans.activate(a.tenant_id, slug, a.id, `admin-${a.id}-${Date.now()}`, { source: 'admin', grantedBy: admin.sub, months: m });
+    await this.audit(admin, 'whatsapp.ai_package', a, { slug, months: kind === 'plan' ? m : undefined, replies: kind === 'topup' ? WA_AI_TOPUP.replies : undefined });
+    return { ok: true, ai_package: await this.plans.current(a.id) };
   }
 
   /** Same table and shape as the super admin activity log (SuperAdminOpsService.audit). entity_id is the number (wa_account) id. */

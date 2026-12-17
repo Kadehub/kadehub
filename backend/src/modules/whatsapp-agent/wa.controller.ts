@@ -21,6 +21,7 @@ import { WaAdminService } from './wa-admin.service';
 import { WaOrdersService } from './wa-orders.service';
 import { ApprovalFilter, WaApprovalService } from './wa-approval.service';
 import { WA_ASSISTANT_TYPES, WA_MODELS, WaAssistantType } from '../../database/migrations-whatsapp-agent';
+import { WA_AI_PLANS, WA_AI_TOPUP } from './wa-packages';
 
 /** Meta's webhook. Public; every POST must be signed with the seller's own app secret. */
 @Controller('whatsapp/webhook')
@@ -178,6 +179,10 @@ class AiLimitsDto {
 class NoteDto {
   @IsString() @IsNotEmpty() @MaxLength(500) note: string;
 }
+class GrantPackageDto {
+  @IsIn([...WA_AI_PLANS.map(p => p.slug), WA_AI_TOPUP.slug]) slug: string;
+  @IsOptional() @Type(() => Number) @IsInt() @Min(1) @Max(12) months?: number;
+}
 
 /** KadeHub's review queue: every WhatsApp number (a business can have several) is approved here before it goes live. :id is the number's id. */
 @Controller('super-admin/whatsapp')
@@ -195,4 +200,8 @@ export class WaSuperAdminController {
   @Post(':id/reject') reject(@CurrentUser() u: any, @Param('id', ParseIntPipe) id: number, @Body() b: NoteDto) { return this.approvals.reject(u, id, b.note); }
   @Post(':id/suspend') suspend(@CurrentUser() u: any, @Param('id', ParseIntPipe) id: number, @Body() b: NoteDto) { return this.approvals.suspend(u, id, b.note); }
   @Post(':id/ai-limits') aiLimits(@CurrentUser() u: any, @Param('id', ParseIntPipe) id: number, @Body() b: AiLimitsDto) { return this.approvals.setAiLimits(u, id, b); }
+  /** Give a number an AI package or extra replies paid outside the checkout (or as goodwill). */
+  @Post(':id/ai-package') aiPackage(@CurrentUser() u: any, @Param('id', ParseIntPipe) id: number, @Body() b: GrantPackageDto) {
+    return this.approvals.grantPackage(u, id, b.slug, b.months);
+  }
 }

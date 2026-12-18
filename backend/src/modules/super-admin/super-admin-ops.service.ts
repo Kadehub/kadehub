@@ -5,7 +5,7 @@ import { Cron, CronExpression } from '@nestjs/schedule';
 import * as bcrypt from 'bcryptjs';
 import * as crypto from 'crypto';
 import {
-  IsString, IsOptional, IsEnum, IsNumber, IsBoolean, IsInt, IsEmail, IsArray, Min, MinLength, MaxLength,
+  IsString, IsOptional, IsEnum, IsNumber, IsBoolean, IsInt, IsEmail, IsArray, Min, Max, MinLength, MaxLength,
 } from 'class-validator';
 import { User } from '../../database/entities/user.entity';
 import { Tenant } from '../../database/entities/tenant.entity';
@@ -15,6 +15,7 @@ import { Subscription } from '../../database/entities/subscription.entity';
 import { AuditLog } from '../../database/entities/audit-log.entity';
 import { COD_BUSINESS_TYPES } from '../cod/cod.dto';
 import { setDisabledUsers, markUserDisabled } from '../../common/disabled-users';
+import { CodLockService } from '../platform/cod-lock.service';
 
 // ── DTOs ──────────────────────────────────────────────────────────────────────
 
@@ -43,6 +44,15 @@ export class ChangeEmailDto {
 
 export class SetDisabledDto {
   @IsBoolean() disabled: boolean;
+}
+
+export class CodTrialDto {
+  /** Days added to the COD trial, counted from today or from its current end if that is later. */
+  @IsInt() @Min(1) @Max(90) days: number;
+}
+
+export class CodSetupWaiverDto {
+  @IsBoolean() waived: boolean;
 }
 
 export class TasksBanDto {
@@ -96,6 +106,7 @@ export class SuperAdminOpsService implements OnModuleInit {
     @InjectRepository(PackageModule) private moduleRepo: Repository<PackageModule>,
     @InjectRepository(Subscription) private subRepo: Repository<Subscription>,
     @InjectRepository(AuditLog) private auditRepo: Repository<AuditLog>,
+    private codLock: CodLockService,
   ) {}
 
   private get pg() { return this.ds.options.type === 'postgres'; }
@@ -301,18 +312,20 @@ export class SuperAdminOpsService implements OnModuleInit {
 
   async codStats() {
     const since = new Date(Date.now() - 30 * 86400_000);
-    const [[b], [o], [r], subs] = await Promise.all([
+    const [[b], [o], [r], subs, [trial]] = await Promise.all([
       this.sql('SELECT COUNT(*) AS n FROM cod_business'),
       this.sql('SELECT COUNT(*) AS n, COALESCE(SUM(total_amount), 0) AS v FROM cod_order'),
       this.sql('SELECT COUNT(*) AS n, COALESCE(SUM(total_amount), 0) AS v FROM cod_order WHERE created_at >= ?', [since]),
       this.sql("SELECT payment_status AS s, COUNT(DISTINCT tenant_id) AS n FROM subscription WHERE product = 'cod' AND status = 'active' GROUP BY payment_status"),
+      // The COD trial (CodLockService): accounts still inside their 14 days
+      this.sql('SELECT COUNT(*) AS n FROM cod_access WHERE trial_ends_at > ?', [new Date()]),
     ]);
     const bySub = Object.fromEntries(subs.map((x: any) => [x.s, Number(x.n)]));
     return {
       businesses: Number(b?.n ?? 0),
       orders: Number(o?.n ?? 0), order_value: Number(o?.v ?? 0),
       orders_30d: Number(r?.n ?? 0), order_value_30d: Number(r?.v ?? 0),
-      trial: bySub.trial ?? 0, paid: bySub.paid ?? 0,
+      trial: Number(trial?.n ?? 0), paid: bySub.paid ?? 0,
     };
   }
 
@@ -345,6 +358,8 @@ export class SuperAdminOpsService implements OnModuleInit {
     const ownerOf = new Map<number, User>(); for (const u of owners) if (!ownerOf.has(u.tenant_id)) ownerOf.set(u.tenant_id, u);
     const subOf = new Map<number, Subscription>(); for (const s of subs) if (!subOf.has(s.tenant_id)) subOf.set(s.tenant_id, s);
     const ordersOf = new Map<number, any>(orders.map((o: any) => [Number(o.tenant_id), o]));
+    // Trial and lock per business: the page's 25 rows only, not the CSV export
+    const accessOf = new Map(all ? [] : await Promise.all(tenantIds.map(async id => [id, await this.codLock.state(id)] as const)));
 
     return {
       data: rows.map(r => {
@@ -355,11 +370,29 @@ export class SuperAdminOpsService implements OnModuleInit {
           address: r.address, city: r.city, account_status: r.account_status,
           plan: sub ? (sub.payment_status === 'trial' ? 'Trial' : sub.payment_status === 'paid' ? 'Paid' : sub.payment_status) : 'None',
           plan_expires: sub?.expires_at ?? null,
+          access: accessOf.get(id) ?? null,
           orders: Number(o?.n ?? 0), order_value: Number(o?.v ?? 0), last_order: o?.last_at ?? null, joined: r.created_at,
         };
       }),
       total: Number(n), page, limit,
     };
+  }
+
+  /** The COD account's trial and lock, for one business. */
+  private async codTenant(tenantId: number) {
+    const [b] = await this.sql<{ name: string }>('SELECT name FROM cod_business WHERE tenant_id = ?', [tenantId]);
+    if (!b) throw new NotFoundException('COD business not found');
+    return b.name;
+  }
+
+  async extendCodTrial(tenantId: number, dto: CodTrialDto) {
+    const business = await this.codTenant(tenantId);
+    return { business, access: await this.codLock.extendTrial(tenantId, dto.days) };
+  }
+
+  async setCodSetupWaived(tenantId: number, dto: CodSetupWaiverDto, adminId: number) {
+    const business = await this.codTenant(tenantId);
+    return { business, access: await this.codLock.setSetupWaived(tenantId, dto.waived, adminId) };
   }
 
   /** People who ordered from COD businesses, one row per business + phone number. */

@@ -2,7 +2,7 @@
 
 import { useEffect, useState } from 'react';
 import toast from 'react-hot-toast';
-import { Check, Crown, Wrench } from 'lucide-react';
+import { Check, Circle, Crown, Lock, Wrench } from 'lucide-react';
 import { MascotState } from '../../../components/brand/Mascot';
 import { useCod } from '../../../components/cod/CodContext';
 import { Badge, Button, Card, cn } from '../../../components/cod/ui';
@@ -65,6 +65,10 @@ export default function CodBillingPage() {
   // Sellers only hear about top-ups once they're close to running out
   const topup = me.topup && ordersLimit !== null && usage.orders_this_month >= ordersLimit * 0.9 ? me.topup : null;
   const legacy = plan.key === 'pro' || plan.key === 'business';
+  const access = me.access ?? null;
+  const buySetup = () => me.setup && setCheckout({
+    package_id: me.setup.package_id, title: t('bill.setup.title'), amount: me.setup.price_lkr, cycle: 'monthly', recurring: false,
+  });
   const buyPlan = (p: CodPlanOffer) => setCheckout({
     package_id: p.package_id!, title: t('pay.title', { plan: planLabel(t, { id: p.key, name: p.name }) }),
     amount: cycle === 'yearly' ? p.yearly_price_lkr : p.monthly_price_lkr, cycle, recurring: true,
@@ -77,7 +81,39 @@ export default function CodBillingPage() {
         <p className="text-sm text-ink-500">{t('bill.subtitle')}</p>
       </div>
 
-      {!active && (
+      {access ? (
+        // After the trial KadeHub needs both the one-time setup and a paid plan (CodLockService on the server)
+        (access.locked || !(access.setup_done && access.plan_paid)) && (
+          <section role={access.locked ? 'alert' : 'status'}
+            className={cn('rounded-2xl border p-5', access.locked ? 'border-red-200 bg-red-50' : 'border-amber-200 bg-amber-50')}>
+            <h2 className={cn('flex items-center gap-2 font-bold', access.locked ? 'text-red-900' : 'text-amber-900')}>
+              {access.locked && <Lock size={16} />}
+              {access.locked ? t('bill.lock.lockedTitle') : t('bill.lock.trialTitle', { date: formatDate(access.trial_ends_at, t.locale) })}
+            </h2>
+            <p className={cn('text-sm', access.locked ? 'text-red-900' : 'text-amber-900')}>
+              {access.locked ? t('bill.lock.lockedBody') : t('bill.lock.trialBody')}
+            </p>
+            <ul className="mt-3 space-y-2 text-sm text-ink-800">
+              <li className="flex flex-wrap items-center gap-2">
+                {access.setup_done ? <Check size={16} className="text-emerald-600" aria-label={t('bill.lock.done')} /> : <Circle size={16} className="text-ink-400" />}
+                <span className={cn(access.setup_done && 'text-ink-500 line-through')}>
+                  {access.setup_waived ? t('bill.lock.setupWaived') : t('bill.lock.setup', { price: me.setup ? formatLKR(me.setup.price_lkr) : '' })}
+                </span>
+                {!access.setup_done && (pendingSetup
+                  ? <span className="text-xs text-amber-800">{t('bill.setup.pending')}</span>
+                  : me.setup && <Button size="sm" variant="outline" onClick={buySetup}>{t('bill.lock.paySetup')}</Button>)}
+              </li>
+              <li className="flex flex-wrap items-center gap-2">
+                {access.plan_paid ? <Check size={16} className="text-emerald-600" aria-label={t('bill.lock.done')} /> : <Circle size={16} className="text-ink-400" />}
+                <span className={cn(access.plan_paid && 'text-ink-500 line-through')}>{t('bill.lock.plan')}</span>
+                {!access.plan_paid && (pendingSlip
+                  ? <span className="text-xs text-amber-800">{t('pay.pendingSlip')}</span>
+                  : <a href="#plans" className="text-xs font-semibold text-[color:var(--cod-primary)] underline underline-offset-4">{t('bill.lock.choosePlan')}</a>)}
+              </li>
+            </ul>
+          </section>
+        )
+      ) : !active && (
         <div className="kh-card py-2">
           <MascotState variant="error" size="sm" title={t('bill.lapsedTitle')} description={t('bill.lapsed')} />
         </div>
@@ -142,7 +178,7 @@ export default function CodBillingPage() {
         </section>
       )}
 
-      <div>
+      <div id="plans" className="scroll-mt-20">
         <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
           <h2 className="text-base font-bold text-ink-900">{t('bill.plans')}</h2>
           <div role="radiogroup" className="inline-flex rounded-xl border border-ink-200 bg-white p-0.5">
@@ -208,12 +244,12 @@ export default function CodBillingPage() {
             <p className="mb-2 text-xs text-ink-500">{t('bill.setup.once')}</p>
             {me.setup.paid_at ? (
               <Badge tone="green"><Check size={12} /> {t('bill.setup.paid', { date: formatDate(me.setup.paid_at, t.locale) })}</Badge>
+            ) : access?.setup_waived ? (
+              <Badge tone="green"><Check size={12} /> {t('bill.setup.waived')}</Badge>
             ) : pendingSetup ? (
               <p className="text-xs text-amber-800">{t('bill.setup.pending')}</p>
             ) : (
-              <Button variant="outline" onClick={() => setCheckout({
-                package_id: me.setup!.package_id, title: t('bill.setup.title'), amount: me.setup!.price_lkr, cycle: 'monthly', recurring: false,
-              })}>{t('bill.setup.buy')}</Button>
+              <Button variant="outline" onClick={buySetup}>{t('bill.setup.buy')}</Button>
             )}
           </div>
         </section>

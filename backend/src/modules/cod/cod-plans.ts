@@ -3,9 +3,9 @@
  * feature bullets live here, keyed by package slug.
  *
  * Pricing is by monthly order volume: 50 orders free every month, then Rs 5,000 per 100 orders.
- * Items are unlimited on every plan. Free never expires — a lapsed trial or paid plan carries on
- * as Free. Past the top plan's 200 orders, sellers buy top-ups of 100 orders (COD_TOPUP) for the
- * rest of the month.
+ * Items are unlimited on every plan. Free's 50 orders are the limits during the COD trial; after the
+ * trial the account locks unless it has the KadeHub setup AND a paid plan (COD_TRIAL_DAYS). Past the
+ * top plan's 200 orders, sellers buy top-ups of 100 orders (COD_TOPUP) for the rest of the month.
  */
 export interface CodPlanDef {
   slug: 'cod-free' | 'cod-growth' | 'cod-scale' | 'cod-pro' | 'cod-business';
@@ -72,6 +72,12 @@ export const KADEHUB_SETUP = {
   slug: 'kadehub-setup', name: 'KadeHub setup', description: 'One-time KadeHub setup: we set up your account for you',
   price_lkr: 35000, sort_order: 198,
 } as const;
+
+/**
+ * Days a new COD account can use COD before it locks. After that it needs BOTH the KadeHub setup and a paid plan
+ * (platform/cod-lock.service). Accounts that existed when the lock was added got these days from that day.
+ */
+export const COD_TRIAL_DAYS = 14;
 
 export function codPlanBySlug(slug: string | null | undefined): CodPlanDef {
   return COD_PLANS.find(p => p.slug === slug) ?? COD_FREE_PLAN;

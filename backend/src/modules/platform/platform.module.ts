@@ -1,4 +1,5 @@
 import { Global, Module } from '@nestjs/common';
+import { CodLockService } from './cod-lock.service';
 import { TypeOrmModule } from '@nestjs/typeorm';
 import { PlatformController } from './platform.controller';
 import { PlatformService } from './platform.service';
@@ -17,7 +18,7 @@ import { BillingModule } from '../billing/billing.module';
 @Module({
   imports: [TypeOrmModule.forFeature([Subscription, Package, User, Tenant, PlanUpgradeNotice]), BillingModule],
   controllers: [PlatformController],
-  providers: [PlatformService, ProductAccessService, ProductGuard, PlanUpgradeNoticeService],
-  exports: [ProductAccessService, ProductGuard, PlanUpgradeNoticeService],
+  providers: [PlatformService, ProductAccessService, ProductGuard, PlanUpgradeNoticeService, CodLockService],
+  exports: [ProductAccessService, ProductGuard, PlanUpgradeNoticeService, CodLockService],
 })
 export class PlatformModule {}

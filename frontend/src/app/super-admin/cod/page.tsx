@@ -69,7 +69,7 @@ export default function CodDirectoryPage() {
   const filtered = !!(q.trim() || type || (tab !== 'businesses' && category) || (tab === 'orders' && (status || from || to)));
   const placeholder = { businesses: 'Business, phone or city…', customers: 'Name, phone, email or city…', orders: 'Name, phone, email, address or invoice…' }[tab];
   const headers = {
-    businesses: ['Business', 'Category', 'Owner', 'Email', 'Phone', 'City', 'Plan', 'Orders', 'Joined'],
+    businesses: ['Business', 'Category', 'Owner', 'Email', 'Phone', 'City', 'Access', 'Orders', 'Joined'],
     customers: ['Customer', 'Phone', 'Email', 'Address', 'Bought', 'Orders', 'Spent', 'Last order', 'Business'],
     orders: ['Date', 'Customer', 'Phone', 'Email', 'Address', 'Items', 'Total', 'Status', 'Business'],
   }[tab];
@@ -86,7 +86,7 @@ export default function CodDirectoryPage() {
           <Stat label="Businesses" value={stats.businesses.toLocaleString()} hint={`${stats.paid} paid · ${stats.trial} on trial`} />
           <Stat label="Orders (all time)" value={stats.orders.toLocaleString()} hint={fmtLKR(stats.order_value)} />
           <Stat label="Orders (30 days)" value={stats.orders_30d.toLocaleString()} hint={fmtLKR(stats.order_value_30d)} />
-          <Stat label="On trial" value={stats.trial.toLocaleString()} hint="Not paying yet" />
+          <Stat label="On trial" value={stats.trial.toLocaleString()} hint="Inside their 14-day COD trial" />
         </div>
       )}
 
@@ -166,9 +166,7 @@ export default function CodDirectoryPage() {
                   <td className="px-4 py-3 min-w-[11rem]"><Email v={r.email} /></td>
                   <td className="px-4 py-3 whitespace-nowrap"><Phone v={r.phone} /></td>
                   <td className="px-4 py-3 text-ink-600">{r.city || '—'}</td>
-                  <td className="px-4 py-3">
-                    <span className={`px-2 py-0.5 rounded-full text-xs font-semibold ${r.plan === 'Paid' ? 'kh-badge-teal' : r.plan === 'Trial' ? 'kh-badge-amber' : 'kh-badge-gray'}`}>{r.plan}</span>
-                  </td>
+                  <td className="px-4 py-3 min-w-[13rem]"><AccessCell row={r} onChanged={() => load(page)} /></td>
                   <td className="px-4 py-3 text-ink-600 whitespace-nowrap">{r.orders.toLocaleString()} <span className="text-xs text-ink-400">· {fmtLKR(r.order_value)}</span></td>
                   <td className="px-4 py-3 text-xs text-ink-400 whitespace-nowrap">{fmtDate(r.joined)}</td>
                 </tr>
@@ -228,4 +226,47 @@ function Email({ v }: { v?: string }) {
 function Address({ address, city }: { address?: string; city?: string }) {
   if (!address && !city) return <span className="text-ink-400">—</span>;
   return <>{address}{address && city ? ', ' : ''}{city}</>;
+}
+
+type CodAccess = { locked: boolean; trial_ends_at: string; setup_done: boolean; setup_waived: boolean; plan_paid: boolean };
+
+/**
+ * A business's COD trial and lock: after 14 days COD needs the one-time KadeHub setup AND a paid plan. The super admin
+ * can add trial days or waive the setup (both go in the activity log).
+ */
+function AccessCell({ row, onChanged }: { row: { tenant_id: number; business: string; access: CodAccess | null }; onChanged: () => void }) {
+  const [busy, setBusy] = useState(false);
+  const a = row.access;
+  if (!a) return <span className="text-xs text-ink-400">—</span>;
+  const open = a.setup_done && a.plan_paid;
+  const [label, cls] = a.locked ? ['Locked', 'kh-badge-coral'] : open ? ['Paid', 'kh-badge-teal'] : [`Trial · ends ${fmtDate(a.trial_ends_at)}`, 'kh-badge-amber'];
+  const run = async (work: () => Promise<unknown>, done: string) => {
+    setBusy(true);
+    try { await work(); toast.success(done); onChanged(); }
+    catch (err) { toast.error(errMsg(err, 'Could not save')); }
+    finally { setBusy(false); }
+  };
+  const extend = () => run(() => api.post(`/super-admin/cod/businesses/${row.tenant_id}/trial`, { days: 14 }), `${row.business}: 14 more trial days`);
+  const waive = () => {
+    const waived = !a.setup_waived;
+    if (waived && !window.confirm(`Count the KadeHub setup as done for ${row.business} without a payment?`)) return;
+    run(() => api.post(`/super-admin/cod/businesses/${row.tenant_id}/setup-waiver`, { waived }),
+      waived ? `${row.business}: setup waived` : `${row.business}: setup waiver removed`);
+  };
+  return (
+    <div className="space-y-1">
+      <span className={`px-2 py-0.5 rounded-full text-xs font-semibold whitespace-nowrap ${cls}`}>{label}</span>
+      <p className="text-xs text-ink-500 whitespace-nowrap">
+        Setup {a.setup_waived ? 'waived' : a.setup_done ? 'paid' : 'not paid'} · Plan {a.plan_paid ? 'paid' : 'not paid'}
+      </p>
+      <div className="flex gap-2 text-xs">
+        <button type="button" disabled={busy} onClick={extend} className="font-semibold text-teal-700 hover:underline disabled:opacity-50">+14 trial days</button>
+        {(!a.setup_done || a.setup_waived) && (
+          <button type="button" disabled={busy} onClick={waive} className="font-semibold text-teal-700 hover:underline disabled:opacity-50">
+            {a.setup_waived ? 'Undo waiver' : 'Waive setup'}
+          </button>
+        )}
+      </div>
+    </div>
+  );
 }

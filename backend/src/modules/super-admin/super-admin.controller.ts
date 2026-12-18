@@ -9,7 +9,7 @@ import {
 } from './super-admin.service';
 import {
   SuperAdminOpsService, SavePackageDto, ResetPasswordDto, ChangeEmailDto, SetDisabledDto, TasksBanDto,
-  AddAdminDto, ChangeOwnPasswordDto, CodFilter,
+  AddAdminDto, ChangeOwnPasswordDto, CodFilter, CodTrialDto, CodSetupWaiverDto,
 } from './super-admin-ops.service';
 import { BillingService } from '../billing/billing.service';
 import { InvoiceService } from '../billing/invoice.service';
@@ -271,6 +271,22 @@ export class SuperAdminController {
   @Get('cod/businesses')
   codBusinesses(@CurrentUser() u: any, @Query('q') q?: string, @Query('type') type?: string, @Query('page') page?: string) {
     this.guard(u); return this.ops.codBusinesses(this.codFilter(q, type, undefined, page));
+  }
+
+  /** More COD trial days for one business (counted from today, or from the trial's end if later). */
+  @Post('cod/businesses/:tenantId/trial')
+  extendCodTrial(@CurrentUser() u: any, @Param('tenantId') tenantId: string, @Body() dto: CodTrialDto) {
+    this.guard(u);
+    return this.logged(u, 'cod.extend_trial', 'tenant', +tenantId, this.ops.extendCodTrial(+tenantId, dto),
+      r => ({ business: r.business, days: dto.days, trial_ends_at: r.access.trial_ends_at }));
+  }
+
+  /** Count the one-time KadeHub setup as done for a business without a payment (or undo that). */
+  @Post('cod/businesses/:tenantId/setup-waiver')
+  setCodSetupWaiver(@CurrentUser() u: any, @Param('tenantId') tenantId: string, @Body() dto: CodSetupWaiverDto) {
+    this.guard(u);
+    return this.logged(u, dto.waived ? 'cod.setup_waived' : 'cod.setup_waiver_removed', 'tenant', +tenantId,
+      this.ops.setCodSetupWaived(+tenantId, dto, u.sub), r => ({ business: r.business }));
   }
 
   @Get('cod/businesses/export/csv')

@@ -73,7 +73,7 @@ const sent: Array<{ to: string; msg: any }> = [];
     await ds.initialize();
     const pg = type === 'postgres';
     const userT = pg ? '"user"' : '`user`';
-    for (const t of ['cod_order', 'cod_item', 'cod_business', 'tenant', userT]) await ds.query(`DROP TABLE IF EXISTS ${t}`);
+    for (const t of ['cod_access', 'payment_transaction', 'subscription', 'package', 'cod_order', 'cod_item', 'cod_business', 'tenant', userT]) await ds.query(`DROP TABLE IF EXISTS ${t}`);
     const id = pg ? 'SERIAL PRIMARY KEY' : 'INT NOT NULL AUTO_INCREMENT PRIMARY KEY';
     await ds.query(`CREATE TABLE cod_business (id ${id}, tenant_id INT NOT NULL, name VARCHAR(100) NOT NULL DEFAULT '', business_type VARCHAR(30) NOT NULL DEFAULT 'general', city VARCHAR(100) NOT NULL DEFAULT '', tagline VARCHAR(100) NOT NULL DEFAULT '', phone VARCHAR(40) NOT NULL DEFAULT '')`);
     await ds.query(`CREATE TABLE cod_item (id ${id}, tenant_id INT NOT NULL, name VARCHAR(255) NOT NULL, sku VARCHAR(100) NOT NULL, category VARCHAR(100) NOT NULL DEFAULT 'Uncategorized', selling_price DECIMAL(14,2) NOT NULL DEFAULT 0, stock_quantity INT NOT NULL DEFAULT 0, image_url VARCHAR(500) NULL, buying_price DECIMAL(14,2) NOT NULL DEFAULT 0)`);
@@ -81,6 +81,12 @@ const sent: Array<{ to: string; msg: any }> = [];
     // Just the columns the approval queue reads
     await ds.query(`CREATE TABLE tenant (id ${id}, name VARCHAR(255) NOT NULL)`);
     await ds.query(`CREATE TABLE ${userT} (id ${id}, tenant_id INT NOT NULL, name VARCHAR(255) NOT NULL, email VARCHAR(255) NOT NULL, role VARCHAR(20) NOT NULL, disabled_at ${pg ? 'TIMESTAMPTZ' : 'DATETIME(3)'} NULL)`);
+    // What the COD trial and lock reads (platform/cod-lock.service); the trial starts on first use
+    const ts = pg ? 'TIMESTAMP' : 'DATETIME';
+    await ds.query(`CREATE TABLE cod_access (id ${id}, tenant_id INT NOT NULL UNIQUE, trial_ends_at ${ts} NOT NULL, setup_waived_at ${ts} NULL, setup_waived_by INT NULL)`);
+    await ds.query(`CREATE TABLE package (id ${id}, slug VARCHAR(100) NOT NULL)`);
+    await ds.query(`CREATE TABLE subscription (id ${id}, tenant_id INT NOT NULL, package_id INT NULL, product VARCHAR(20) NOT NULL, status VARCHAR(20) NOT NULL, payment_status VARCHAR(20) NOT NULL, expires_at ${ts} NULL)`);
+    await ds.query(`CREATE TABLE payment_transaction (id ${id}, tenant_id INT NOT NULL, package_id INT NOT NULL, status VARCHAR(20) NOT NULL)`);
     // Everything before 503, then a business with its number, a chat and AI usage in the old one-number shape
     const multi = WHATSAPP_AGENT_MIGRATIONS.findIndex(m => m.id === '503_whatsapp_multi_number');
     for (const m of WHATSAPP_AGENT_MIGRATIONS.slice(0, multi)) await m.up(ds, type);
@@ -589,5 +595,19 @@ const sent: Array<{ to: string; msg: any }> = [];
     expect((await postClass('wamid.class.2', 'hi')).accepted).toBe(0);
     expect((await post(payload('wamid.shop.after', 'hi'))).accepted).toBe(1);
     expect((await store.accountById(ACCOUNT))!.approval_status).toBe('approved');
+  });
+
+  it('a locked KadeHub account gets no AI reply, and the chat asks for a person', async () => {
+    await db.exec('UPDATE cod_access SET trial_ends_at = ? WHERE tenant_id = ?', [new Date(Date.now() - 1000), TENANT]);
+    const body = payload('wamid.locked.1', 'pen thiyenawada?');
+    body.entry[0].changes[0].value.contacts[0].wa_id = '94779999999';
+    body.entry[0].changes[0].value.messages[0].from = '94779999999';
+    const calls = gateway.requests.length;
+    expect((await post(body)).accepted).toBe(1);
+    await drain();
+    expect(gateway.requests.length).toBe(calls);
+    const [chat] = await db.rows('SELECT needs_attention, attention_reason FROM wa_chat WHERE account_id = ? AND wa_id = ?', [ACCOUNT, '94779999999']);
+    expect(Boolean(Number(chat.needs_attention))).toBe(true);
+    expect(chat.attention_reason).toMatch(/account is locked/);
   });
 });

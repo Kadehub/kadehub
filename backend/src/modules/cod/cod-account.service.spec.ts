@@ -1,6 +1,12 @@
 import { CodAccountService } from './cod-account.service';
 import { colomboMonthKey } from './cod-analytics';
 import { COD_PLANS, COD_TOPUP, KADEHUB_SETUP } from './cod-plans';
+import type { CodAccess } from '../platform/cod-lock.service';
+
+/** A trial that is still running, nothing paid. */
+const OPEN: CodAccess = {
+  locked: false, in_trial: true, trial_ends_at: new Date(Date.now() + 86_400_000), setup_done: false, setup_waived: false, plan_paid: false,
+};
 
 /** Repo stand-in: plain-equality `where`; `count` returns a fixed number (orders this month). */
 function memRepo(rows: any[] = [], count = 0) {
@@ -21,12 +27,13 @@ const packages = [
 ];
 const pkgId = (slug: string) => packages.find(p => p.slug === slug)!.id;
 
-function setup(sub: Record<string, unknown> | null, opts: { orders?: number; topups?: number; payments?: any[] } = {}) {
+function setup(sub: Record<string, unknown> | null, opts: { orders?: number; topups?: number; payments?: any[]; access?: Partial<CodAccess> } = {}) {
   const subs = sub ? [{ tenant_id: 1, product: 'cod', status: 'active', payment_status: 'paid', started_at: new Date(), ...sub }] : [];
   const topups = Array.from({ length: opts.topups ?? 0 }, () => ({ tenant_id: 1, month: colomboMonthKey(), orders: COD_TOPUP.orders }));
   const svc = new CodAccountService(
     memRepo(subs) as any, memRepo(packages) as any, memRepo([{ id: 7 }]) as any, memRepo() as any,
     memRepo() as any, memRepo([], opts.orders ?? 0) as any, memRepo(topups) as any, memRepo(opts.payments ?? []) as any,
+    opts.access ? { state: async () => ({ ...OPEN, ...opts.access }) } as any : undefined,
   );
   return svc;
 }
@@ -66,6 +73,41 @@ describe('COD plan state', () => {
       { tenant_id: 1, package_id: 98, status: 'completed', created_at: paidAt },
     ] }).me(user)) as any;
     expect(after.setup.paid_at).toBe(paidAt);
+  });
+});
+
+describe('COD trial and lock in the plan state', () => {
+  const growth = { package_id: pkgId('cod-growth'), expires_at: new Date(Date.now() + DAY) };
+
+  it('shows a trial with its end date until the setup and a plan are both paid', async () => {
+    const state = await setup({ package_id: pkgId('cod-free') }, { access: {} }).getPlanState(1);
+    expect(state).toMatchObject({ status: 'trialing', active: true, trial_ends_at: OPEN.trial_ends_at });
+    expect(state!.plan.key).toBe('free');
+  });
+
+  it('is not active once the trial is over without them', async () => {
+    const state = await setup({ package_id: pkgId('cod-growth'), expires_at: new Date(Date.now() + DAY) },
+      { access: { locked: true, in_trial: false, plan_paid: true } }).getPlanState(1);
+    expect(state).toMatchObject({ status: 'past_due', active: false, premium: false, trial_ends_at: null });
+  });
+
+  it('is active on the paid plan with the setup done', async () => {
+    const state = await setup(growth, { access: { in_trial: false, setup_done: true, plan_paid: true } }).getPlanState(1);
+    expect(state).toMatchObject({ status: 'active', active: true, premium: true, trial_ends_at: null });
+    expect(state!.plan.key).toBe('growth');
+  });
+
+  it('runs on Free limits during the trial when the plan row was switched off', async () => {
+    const state = await setup({ ...growth, status: 'inactive' }, { access: {} }).getPlanState(1);
+    expect(state).toMatchObject({ active: true, status: 'trialing' });
+    expect(state!.plan.key).toBe('free');
+  });
+
+  it('tells the COD app what is missing', async () => {
+    const me = (await setup({ package_id: pkgId('cod-free') }, { access: { locked: true, in_trial: false, setup_done: true } })
+      .me({ sub: 7, tenant_id: 1 } as any)) as any;
+    expect(me.active).toBe(false);
+    expect(me.access).toMatchObject({ locked: true, setup_done: true, plan_paid: false });
   });
 });
 

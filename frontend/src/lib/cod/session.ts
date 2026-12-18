@@ -35,6 +35,8 @@ export interface CodMe {
   topup?: CodTopupOffer | null;
   /** One-time KadeHub setup (setup work only); paid_at once it is paid, and then it isn't sold again. */
   setup?: { package_id: number; price_lkr: number; paid_at: string | null } | null;
+  /** Trial and lock: after the trial COD needs the KadeHub setup (paid or waived) AND a paid plan, or it locks. */
+  access?: { locked: boolean; trial_ends_at: string; setup_done: boolean; setup_waived: boolean; plan_paid: boolean } | null;
 }
 
 export interface CodTopupOffer {

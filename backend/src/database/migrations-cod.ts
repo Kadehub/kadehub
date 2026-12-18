@@ -1,7 +1,7 @@
 import type { DataSource } from 'typeorm';
 import type { Migration } from './migrations';
 import { tableExists } from './migration-utils';
-import { COD_PLANS, COD_TOPUP, KADEHUB_SETUP } from '../modules/cod/cod-plans';
+import { COD_PLANS, COD_TOPUP, COD_TRIAL_DAYS, KADEHUB_SETUP } from '../modules/cod/cod-plans';
 import { WA_PACKAGE_SEEDS } from '../modules/whatsapp-agent/wa-packages';
 import { COD_ORDER_MIGRATIONS } from './migrations-cod-orders';
 import { COD_EXPENSE_MIGRATIONS } from './migrations-cod-expenses';
@@ -208,6 +208,30 @@ export const COD_MIGRATIONS: Migration[] = [
         slug: KADEHUB_SETUP.slug, name: KADEHUB_SETUP.name, description: KADEHUB_SETUP.description, price_monthly: KADEHUB_SETUP.price_lkr,
         price_yearly: KADEHUB_SETUP.price_lkr, sort_order: KADEHUB_SETUP.sort_order, is_popular: false, is_active: true,
       });
+    },
+  },
+  {
+    // COD trial and lock: 14 days, then COD needs the one-time KadeHub setup AND a paid plan (cod-lock.service).
+    // Every COD account that exists now gets its 14 days from today.
+    id: '106_cod_trial_lock',
+    up: async (ds, dialect) => {
+      const pg = dialect === 'postgres';
+      const ts = (name: string, notNull: boolean): Col => [name, `TIMESTAMP${notNull ? ' NOT NULL' : ' NULL'}`, `DATETIME${notNull ? ' NOT NULL' : ' NULL'}`];
+      await createTable(ds, pg, 'cod_access', [
+        ID, TENANT,
+        ts('trial_ends_at', true),
+        ts('setup_waived_at', false),
+        ['setup_waived_by', 'INT NULL', 'INT NULL'],
+        CREATED,
+      ], ['UNIQUE (tenant_id)'], ['FOREIGN KEY (`tenant_id`) REFERENCES `tenant` (`id`) ON DELETE CASCADE']);
+      const endsAt = new Date(Date.now() + COD_TRIAL_DAYS * 86_400_000);
+      const p = pg ? '$1::timestamp' : '?'; // Postgres can't type a bare parameter in INSERT ... SELECT
+      const ignore = pg ? '' : 'IGNORE ';
+      const conflict = pg ? ' ON CONFLICT (tenant_id) DO NOTHING' : '';
+      await ds.query(
+        `INSERT ${ignore}INTO cod_access (tenant_id, trial_ends_at)
+         SELECT DISTINCT s.tenant_id, ${p} FROM subscription s JOIN tenant t ON t.id = s.tenant_id WHERE s.product = 'cod'${conflict}`,
+        [endsAt]);
     },
   },
   // Orders + credit (ids 110-139), expenses (ids 140-169) and couriers (ids 170-179) live in their own files

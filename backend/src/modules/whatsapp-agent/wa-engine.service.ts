@@ -9,6 +9,7 @@ import { runTurn, summarise, TurnMedia, UsageRecord, VISION_MIMES } from './wa-a
 import { dynamicContext, stableSystemPrompt } from './wa-prompts';
 import { ToolContext, toolsFor } from './wa-tools';
 import { WaPlans } from './wa-plans';
+import { codAccess } from '../platform/cod-lock.service';
 import { colomboMonth, priceCart, PricedCart, Delivery, tidyReply, within24h } from './wa-pure';
 
 export const WA_AI_GATEWAY = Symbol('WA_AI_GATEWAY');
@@ -121,6 +122,11 @@ export class WaEngine {
 
     if (!this.gateway.isConfigured()) {
       await this.store.updateChat(chat.id, { needs_attention: true, attention_reason: 'The AI is not set up on the server (ANTHROPIC_API_KEY). Please reply yourself.' });
+      return;
+    }
+    // A locked KadeHub account (trial over without the KadeHub setup and a paid plan) gets no AI replies
+    if ((await codAccess(this.db, tenantId)).locked) {
+      await this.store.updateChat(chat.id, { needs_attention: true, attention_reason: 'Your KadeHub account is locked because the trial ended, so the AI did not reply. Please reply yourself, and pay for the KadeHub setup and a plan on the Billing page.' });
       return;
     }
     // Runaway protection: too many AI replies in an hour means something is wrong, so a person takes over

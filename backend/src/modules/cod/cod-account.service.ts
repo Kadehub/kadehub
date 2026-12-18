@@ -1,4 +1,4 @@
-import { Injectable, ForbiddenException, NotFoundException, BadRequestException } from '@nestjs/common';
+import { Injectable, Optional, ForbiddenException, NotFoundException, BadRequestException } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
 import { MoreThanOrEqual, Repository } from 'typeorm';
 import * as bcrypt from 'bcryptjs';
@@ -13,6 +13,7 @@ import { PaymentTransaction } from '../../database/entities/payment-transaction.
 import { COD_FREE_PLAN, COD_ORDER_GRACE, COD_PLANS, COD_TOPUP, COD_TOPUP_PLAN_SLUG, KADEHUB_SETUP, codPlanBySlug, CodPlanDef } from './cod-plans';
 import { colomboMonthKey, startOfColomboMonth } from './cod-analytics';
 import { UpdateCodBusinessDto, ChangePasswordDto } from './cod.dto';
+import { CodAccess, CodLockService } from '../platform/cod-lock.service';
 
 /** CODPlatform's subscription vocabulary, derived from the shared subscription row. */
 export type CodSubStatus = 'trialing' | 'active' | 'past_due' | 'canceled';
@@ -25,6 +26,8 @@ export interface CodPlanState {
   active: boolean;
   /** Active paid plan (Growth, Scale or a legacy Pro/Business) — Free and trials do not count. */
   premium: boolean;
+  /** Trial and lock (CodLockService): after the trial COD needs the KadeHub setup and a paid plan. */
+  access?: CodAccess;
 }
 
 /** Thrown with a stable code so the frontend can show a translated message. */
@@ -45,10 +48,32 @@ export class CodAccountService {
     @InjectRepository(CodOrder) private orderRepo: Repository<CodOrder>,
     @InjectRepository(CodOrderTopup) private topupRepo: Repository<CodOrderTopup>,
     @InjectRepository(PaymentTransaction) private txRepo: Repository<PaymentTransaction>,
+    @Optional() private codLock?: CodLockService,
   ) {}
 
-  /** Null when the tenant never turned COD on. */
+  /**
+   * Null when the tenant never turned COD on. The plan sets the limits; the trial and lock decide `active`:
+   * 'trialing' until the KadeHub setup and a paid plan are both in place, 'past_due' (and not active) once the trial
+   * is over without them.
+   */
   async getPlanState(tenantId: number): Promise<CodPlanState | null> {
+    const base = await this.planOnly(tenantId);
+    if (!base || !this.codLock) return base;
+    const access = await this.codLock.state(tenantId);
+    const unlocked = access.setup_done && access.plan_paid;
+    return {
+      ...base,
+      plan: base.active ? base.plan : COD_FREE_PLAN,
+      status: access.locked ? 'past_due' : unlocked ? 'active' : 'trialing',
+      trial_ends_at: access.locked || unlocked ? null : access.trial_ends_at,
+      active: !access.locked,
+      premium: base.premium && !access.locked,
+      access,
+    };
+  }
+
+  /** The plan from the subscription rows alone. */
+  private async planOnly(tenantId: number): Promise<CodPlanState | null> {
     const subs = await this.subRepo.find({ where: { tenant_id: tenantId, product: 'cod' }, order: { started_at: 'DESC' } });
     const sub = subs.find(s => s.status === 'active') ?? subs[0];
     if (!sub) return null;
@@ -61,8 +86,8 @@ export class CodAccountService {
     if (sub.status !== 'active') {
       return { plan, status: 'canceled', trial_ends_at: null, current_period_end: expires, active: false, premium: false };
     }
-    // COD never locks for lapsing: Free (50 orders a month) never expires, and an ended trial
-    // or paid plan carries on as Free until the seller buys a plan again
+    // A lapsed paid plan's limits fall back to Free (50 orders a month); whether the account is locked
+    // is the trial and lock's decision (getPlanState)
     if (plan.key === 'free' || (expires && expires.getTime() < Date.now())) {
       return { plan: COD_FREE_PLAN, status: 'active', trial_ends_at: null, current_period_end: null, active: true, premium: false };
     }
@@ -100,6 +125,10 @@ export class CodAccountService {
       business,
       plan: this.planView(state.plan),
       subscription: { status: state.status, trial_ends_at: state.trial_ends_at, current_period_end: state.current_period_end },
+      access: state.access ? {
+        locked: state.access.locked, trial_ends_at: state.access.trial_ends_at,
+        setup_done: state.access.setup_done, setup_waived: state.access.setup_waived, plan_paid: state.access.plan_paid,
+      } : null,
       active: state.active,
       premium: state.premium,
       usage: {

@@ -24,8 +24,8 @@ import { Badge, Button, cn } from './ui';
 
 /** COD's own colour until a business has picked one. */
 const COD_BLUE = '#2563eb';
-/** Reachable after the trial / plan has lapsed (CODPlatform's subscription gate). */
-const GATE_EXEMPT = ['/billing', '/settings'];
+/** The only page a locked account can open (trial over without the KadeHub setup and a paid plan). */
+const GATE_EXEMPT = ['/billing'];
 
 /** Path inside COD ("/orders"), whether served at cod.kadehub.com/orders or localhost/cod/orders. */
 export function useCodPath() {
